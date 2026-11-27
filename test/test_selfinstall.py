@@ -20,13 +20,16 @@ import tarfile
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUSYBOX = os.path.join(ROOT, "build", "pkgs", "busybox-static", "usr", "bin", "busybox")
 CGPT = shutil.which("cgpt")
 sys.path.insert(0, ROOT)
 
+from perch import fakefw  # noqa: E402
 from perch.image import cros_attrs, read_gpt, write_gpt_image  # noqa: E402
+from test_v0test import fake_kpart  # noqa: E402
 
 KERNEL = "FE3A2A5D-4F32-41A7-B725-ACCC3285A309"
 DATA = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
@@ -185,9 +188,12 @@ class SelfInstallTest(unittest.TestCase):
             f.write(tar_bytes(files))
         return path
 
-    def build_src(self, version="0.1.0"):
+    def build_src(self, version="0.1.0", kern_data=None):
         """The USB stick: kernel (priority 15, successful 1), PERCH (bundle of VERSION), DEBIAN-ISO."""
         kern = self.rand(K * SECT, "kern.bin")
+        if kern_data is not None:
+            with open(kern, "wb") as f:
+                f.write(kern_data)
         iso = self.rand(I * SECT, "iso.bin")
         perch = self.write_tar(bundle(version), "perch.tar")
         g = [str(uuid.uuid4()) for _ in range(3)]
@@ -213,9 +219,12 @@ class SelfInstallTest(unittest.TestCase):
             f.seek((TGT_SECTORS - 4096) * SECT)
             f.write(b"\x66" * (4056 * SECT))                         # and at the end
 
-    def build_installed_target(self, version, slot_a=(2, 0, 1), slot_b=(0, 0, 0)):
+    def build_installed_target(self, version, slot_a=(2, 0, 1), slot_b=(0, 0, 0), a_data=None):
         """An internal disk with Perch of VERSION installed (kernel A active, B empty)."""
         kern_a = self.rand(K * SECT, "a.bin")
+        if a_data is not None:
+            with open(kern_a, "wb") as f:
+                f.write(a_data)
         iso = self.rand(I * SECT, "iso_t.bin")
         perch = self.write_tar(bundle(version, extra=("0.0.0",) if version == "0.0.1" else ()), "pt.tar")
         write_gpt_image(self.tgt, [
@@ -351,18 +360,19 @@ class SelfInstallTest(unittest.TestCase):
         self.assertEqual((p["PERCH"]["num"], p["PERCH"]["type"]), (3, DATA))
         self.assertEqual((p["DEBIAN-ISO"]["num"], p["DEBIAN-ISO"]["type"]), (4, DATA))
         sp = parts(self.src)
-        for name, src_name in (("PERCH-KERN-A", "PERCH-KERN"), ("PERCH", "PERCH"),
-                               ("DEBIAN-ISO", "DEBIAN-ISO")):
+        for name, src_name in (("PERCH-KERN-A", "PERCH-KERN"), ("PERCH-KERN-B", "PERCH-KERN"),
+                               ("PERCH", "PERCH"), ("DEBIAN-ISO", "DEBIAN-ISO")):
             self.assertEqual(p[name]["size"], sp[src_name]["size"], name)
         self.assertEqual((p["PERCH-KERN-A"]["start"], p["PERCH-KERN-B"]["start"]), (2048, 10240))
         self.assertEqual((p["PERCH"]["start"], p["DEBIAN-ISO"]["start"]), (18432, ISO_T))
 
-        # kernel A: priority 2, tries 1, successful 0; kernel B: all zero
-        self.assertEqual(flags(p["PERCH-KERN-A"]["attrs"]), (2, 1, 0))
-        self.assertEqual(flags(p["PERCH-KERN-B"]["attrs"]), (0, 0, 0))
+        # both kernel slots hold the running kernel and are successful, A in front of B
+        self.assertEqual(flags(p["PERCH-KERN-A"]["attrs"]), (2, 0, 1))
+        self.assertEqual(flags(p["PERCH-KERN-B"]["attrs"]), (1, 0, 1))
 
         # copied bytes identical (kernel and ISO; PERCH is edited after the check, see below)
         self.assertEqual(region(self.tgt, 2048, K), region(self.src, 2048, K))
+        self.assertEqual(region(self.tgt, 10240, K), region(self.src, 2048, K))
         self.assertEqual(region(self.tgt, ISO_T, I), region(self.src, 43008, I))
 
         # PERCH: logs, bootcount and last.* gone; install.txt written; bundle kept
@@ -481,7 +491,8 @@ class SelfInstallTest(unittest.TestCase):
         self.assertEqual(region(self.tgt, ISO_T, I), iso_before, "another partition changed")
         tdir = untar(region(self.tgt, 18432, P), os.path.join(self.tmp, "u_perch"))
         perch_dir = os.path.join(tdir, "perch")
-        self.assertEqual(text(os.path.join(perch_dir, "current")), "tools-0.1.0\n")
+        # still the version that works: the new one writes its own name when its menu is up
+        self.assertEqual(text(os.path.join(perch_dir, "current")), "tools-0.0.1\n")
         self.assertEqual(read_bytes(os.path.join(perch_dir, "tools-0.1.0.sqfs")),
                          bundle("0.1.0")["perch/tools-0.1.0.sqfs"])
         self.assertEqual(read_bytes(os.path.join(perch_dir, "tools-0.0.1.sqfs")), old_sq)
@@ -489,6 +500,70 @@ class SelfInstallTest(unittest.TestCase):
                          "older bundles are deleted")
         self.assertEqual(text(os.path.join(perch_dir, "logs", "boot-0001.log")), "boot log\n")
         self.assertEqual(text(os.path.join(perch_dir, "bootcount")), "3\n")
+
+    def test_update_repairs_a_disk_whose_good_slot_has_priority_0(self):
+        # what Perch 0.1.0 and 0.1.1 left after the first start from the internal disk: nothing bootable
+        self.sysfs_default()
+        self.build_src("0.1.0")
+        self.build_installed_target("0.0.1", slot_a=(0, 0, 1), slot_b=(0, 0, 0))
+        a_before = region(self.tgt, 2048, K)
+        out = self.run_ash("update_perch; echo RC=$?\n", stdin="yes\n", version="0.1.0 (kukui)")
+        self.assertIn("RC=0", out)
+        p = parts(self.tgt)
+        self.assertEqual(flags(p["PERCH-KERN-A"]["attrs"]), (1, 0, 1))
+        self.assertEqual(flags(p["PERCH-KERN-B"]["attrs"]), (2, 1, 0))
+        self.assertEqual(region(self.tgt, 2048, K), a_before)
+
+    # ---------------------------------------------------------------- starting it, as the firmware does
+    def start(self):
+        """One start from the internal disk: the firmware (fakefw: vboot's rules) picks a slot and spends
+        a try, then that Perch reaches its menu and runs pf_mark_successful. Returns the slot's number."""
+        with mock.patch.object(fakefw, "extract", lambda *a: ("kimg", "initrd", "perch.kpart=%U")):
+            num = fakefw.boot(self.tgt, os.path.join(self.tmp, "fw")).num
+        f = flags(next(v for v in parts(self.tgt).values() if v["num"] == num)["attrs"])
+        wrapper = os.path.join(self.bin, "cgpt-img")
+        with open(wrapper, "w") as w:  # perchfs names the disk /dev/NAME: here it is the image
+            w.write('#!%s\nn=$#; i=0; while [ $i -lt $n ]; do a=$1; shift; case $a in /dev/mmcblk0) '
+                    'a=%s;; esac; set -- "$@" "$a"; i=$((i + 1)); done\nexec %s "$@"\n'
+                    % (os.path.join(self.bin, "ash"), self.tgt, CGPT))
+        os.chmod(wrapper, 0o755)
+        self.run_ash('PF_CGPT=%s; pf_mark_successful mmcblk0 %d "priority %d, tries %d, successful %d"\n'
+                     % ((wrapper, num) + f))
+        return num
+
+    def slot_flags(self):
+        p = parts(self.tgt)
+        return flags(p["PERCH-KERN-A"]["attrs"]), flags(p["PERCH-KERN-B"]["attrs"])
+
+    def test_installed_disk_starts_again_and_again(self):
+        self.sysfs_default()
+        self.build_src(kern_data=fake_kpart(K * SECT, "perch.kpart=%U"))
+        self.build_fresh_target()
+        self.assertIn("RC=0", self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n\n"))
+        self.assertEqual([self.start(), self.start(), self.start()], [1, 1, 1])
+        self.assertEqual(self.slot_flags(), ((2, 0, 1), (1, 0, 1)))
+
+    def update_target(self):
+        self.sysfs_default()
+        self.build_src("0.1.0", kern_data=fake_kpart(K * SECT, "perch.kpart=%U", seed=2))
+        self.build_installed_target("0.0.1", slot_a=(2, 0, 1),
+                                    a_data=fake_kpart(K * SECT, "perch.kpart=%U", seed=1))
+        self.assertIn("RC=0", self.run_ash("update_perch; echo RC=$?\n", stdin="yes\n",
+                                           version="0.1.0 (kukui)"))
+
+    def test_updated_disk_starts_the_new_slot_again_and_again(self):
+        self.update_target()
+        self.assertEqual([self.start(), self.start(), self.start()], [2, 2, 2])
+        self.assertEqual(self.slot_flags(), ((1, 0, 1), (2, 0, 1)))
+
+    def test_failed_update_stays_off_and_is_offered_again(self):
+        self.update_target()
+        with mock.patch.object(fakefw, "extract", lambda *a: ("kimg", "initrd", "perch.kpart=%U")):
+            self.assertEqual(fakefw.boot(self.tgt, os.path.join(self.tmp, "fw")).num, 2)  # never gets to its menu
+        self.assertEqual([self.start(), self.start()], [1, 1])
+        self.assertEqual(self.slot_flags(), ((1, 0, 1), (0, 0, 0)))
+        out = self.run_ash("echo OFFER=$(install_offer)\n", version="0.1.0 (kukui)")
+        self.assertIn("OFFER=update 0.0.1 0.1.0 mmcblk0", out)
 
     def test_update_failure_leaves_flags_unchanged(self):
         self.sysfs_default()

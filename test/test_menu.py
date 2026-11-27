@@ -88,6 +88,7 @@ sdc iso9660 - - UBUNTU
 # run after init is sourced: the consoles print to stdout, and blkid and mount are the fakes
 HEADER = """out() { printf '%s\\n' "$*"; }; outn() { printf '%s' "$*"; }
 VERSION=0.1.0; HANDOVER=""; CMD_TIMEOUT=""; CMD_DEFAULT=""; INSTALLED=0; PERCH_FALLBACK=""
+perch_installed() { return 1; }; dmesg() { :; }  # Information must not look at the machine running the test
 blkid() { # the table BLKID_TABLE: "partition TYPE UUID PARTUUID LABEL"
 	_b_f=""; for _b_a in "$@"; do _b_d=$_b_a; done
 	case "$*" in *"-s TYPE"*) _b_f=2;; *"-s UUID"*) _b_f=3;; *PARTUUID*) _b_f=4;; *LABEL*) _b_f=5;; *) return 1;; esac
@@ -383,6 +384,12 @@ class MenuTest(unittest.TestCase):
         ]:
             self.assertIn(line, out)
         self.assertFalse([x for x in out if x.startswith("S\t")])
+        # Information is a page of the graphical menu, its lines choose nothing
+        self.assertIn("I\t7\t-\tInformation\t-\t9", out)
+        self.assertIn("H\t9\tInformation", out)
+        lines = [x.split("\t") for x in out if x.startswith("I\t9\t")]
+        self.assertTrue(lines and all(x[2] == "-" and x[5] == "0" for x in lines), lines)
+        self.assertTrue(any("entries not in the menu" in x[3] for x in lines), lines)
 
     def test_wifi_line_of_the_handed_over_tree(self):
         if not all(shutil.which(t) for t in ("dtc", "fdtget")):

@@ -123,7 +123,7 @@ class FakeFWTries(Tmp):
         fakefw.boot(self.img, self.path("w"))
         fakefw.boot(self.img, self.path("w"))
         s = [x for x in install.Disk(self.img).slots if x.num == 1][0]
-        self.assertEqual((s.priority, s.tries, s.successful), (2, 0, 0))
+        self.assertEqual((s.priority, s.tries, s.successful), (0, 0, 0))  # the last try clears the priority
         # now A has no tries left and B is the one the firmware starts
         self.assertEqual(fakefw.boot(self.img, self.path("w")).num, 2)
 
@@ -355,9 +355,9 @@ class LayoutAndSnapshot(Tmp):
         good = self.path("int.img")
         ints = [
             {"name": "PERCH-KERN-A", "type": KERNEL, "guid": "2" * 8 + "-0000-4000-8000-000000000001",
-             "start": 2048, "size": 2048, "attrs": image.cros_attrs(2, 1, False)},
+             "start": 2048, "size": 2048, "attrs": image.cros_attrs(2, 0, True)},
             {"name": "PERCH-KERN-B", "type": KERNEL, "guid": "2" * 8 + "-0000-4000-8000-000000000002",
-             "start": 4096, "size": 2048, "attrs": image.cros_attrs(0, 0, False)},
+             "start": 4096, "size": 2048, "attrs": image.cros_attrs(1, 0, True)},
             {"name": "PERCH", "type": DATA, "guid": "2" * 8 + "-0000-4000-8000-000000000003",
              "start": 6144, "size": 4096},
             {"name": "DEBIAN-ISO", "type": DATA, "guid": "2" * 8 + "-0000-4000-8000-000000000004",
@@ -366,10 +366,10 @@ class LayoutAndSnapshot(Tmp):
         image.write_gpt_image(good, ints, 32 * MiB)
         self.assertEqual(v0test.check_install_layout(good, usb), [])
         bad = self.path("bad.img")
-        ints[0]["attrs"] = image.cros_attrs(2, 0, True)  # wrong flags for the new slot A
+        ints[0]["attrs"] = image.cros_attrs(2, 1, False)  # wrong flags for slot A
         image.write_gpt_image(bad, ints, 32 * MiB)
         problems = v0test.check_install_layout(bad, usb)
-        self.assertTrue(any("PERCH-KERN-A" in p and "want (2, 1, 0)" in p for p in problems), problems)
+        self.assertTrue(any("PERCH-KERN-A" in p and "want (2, 0, 1)" in p for p in problems), problems)
 
     def test_snapshot_diff_reports_changes(self):
         before = {"parts": {"PERCH": {"num": 3, "attrs": 0}}, "sha": {"PERCH-KERN-A": "aa"},

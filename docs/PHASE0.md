@@ -386,7 +386,8 @@ prints the `cgpt` command that lowers it; that changes a flag of your current sy
 run it knowing that.
 
 Now reboot and press **Ctrl+D**. The Perch menu should appear, with the line "Perch is installed in
-mmcblk0 partition N (... tries 0, successful 0)" and "Trial boot". Your current system is in the list as a
+mmcblk0 partition N (priority 0, tries 0, successful 0)" and "Not kept" (the firmware clears the priority when it
+spends the last try). Your current system is in the list as a
 "Kernel partition" entry; starting it from there is the kexec test. (Only kernel partitions holding the
 usual FIT image are listed. If yours is missing, report that.)
 

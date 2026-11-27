@@ -62,7 +62,12 @@ class PerchFsTest(unittest.TestCase):
         # a fake cgpt that records its arguments
         self.cgpt_log = os.path.join(self.tmp, "cgpt.log")
         with open(os.path.join(self.tmp, "fake-cgpt"), "w") as f:
-            f.write('#!/bin/sh\necho "$@" >> "%s"\n' % self.cgpt_log)
+            f.write('#!/bin/sh\n'  # find and show answer from CGPT_A, CGPT_B (numbers) and CGPT_S (successful)
+                    'case $1 in\n'
+                    'find) case "$*" in *PERCH-KERN-A*) echo "$CGPT_A";; *PERCH-KERN-B*) echo "$CGPT_B";; esac;;\n'
+                    'show) echo "${CGPT_S:-0}";;\n'
+                    '*) echo "$@" >> "%s";;\n'
+                    'esac\n' % self.cgpt_log)
         os.chmod(os.path.join(self.tmp, "fake-cgpt"), 0o755)
 
     def ash_run(self, header, body):
@@ -186,6 +191,36 @@ class PerchFsTest(unittest.TestCase):
         self.assertEqual(out.split(), ["done"])
         with open(self.cgpt_log) as f:
             self.assertEqual(f.read().splitlines(), ["add -i 4 -P 2 -T 0 -S 1 /dev/sda"])
+
+    def test_mark_successful_restores_the_priority_the_firmware_cleared(self):
+        # after the last try the firmware leaves priority 0: never copy it back
+        for attrs in ("priority 0, tries 0, successful 0", "priority 0, tries 0, successful 1"):
+            if os.path.exists(self.cgpt_log):
+                os.unlink(self.cgpt_log)
+            self.pf('export CGPT_A=1 CGPT_B=2 CGPT_S=1\npf_mark_successful sda 2 "%s"\n' % attrs)
+            with open(self.cgpt_log) as f:
+                self.assertEqual(f.read().splitlines(),
+                                 ["add -i 2 -P 2 -T 0 -S 1 /dev/sda", "add -i 1 -P 1 /dev/sda"], attrs)
+
+    def test_mark_successful_leaves_a_failed_slot_off(self):
+        self.pf('export CGPT_A=1 CGPT_B=2 CGPT_S=0\npf_mark_successful sda 1 "priority 0, tries 0, successful 0"\n')
+        with open(self.cgpt_log) as f:
+            self.assertEqual(f.read().splitlines(), ["add -i 1 -P 2 -T 0 -S 1 /dev/sda"])
+
+    def test_a_kept_perch_goes_above_the_other_bootable_kernels(self):
+        sysdir = os.path.join(self.tmp, "sys", "sda")
+        for n in range(1, 5):
+            os.makedirs(os.path.join(sysdir, "sda%d" % n))
+            with open(os.path.join(sysdir, "sda%d" % n, "partition"), "w") as f:
+                f.write("%d\n" % n)
+        # partition: type priority tries successful; 2 is ours, 3 cannot be started, 4 is not a kernel
+        table = {1: ("FE3A2A5D-4F32-41A7-B725-ACCC3285A309", 10, 0, 1), 2: ("x", 0, 0, 0),
+                 3: ("FE3A2A5D-4F32-41A7-B725-ACCC3285A309", 12, 0, 0), 4: ("DATA", 14, 0, 1)}
+        cases = "".join('"%d -t") echo %s;; "%d -P") echo %d;; "%d -T") echo %d;; "%d -S") echo %d;;'
+                        % (n, v[0], n, v[1], n, v[2], n, v[3]) for n, v in table.items())
+        body = ('cgpt() { case "$3 $4" in %s esac; }\n'
+                'OWN_DISK=sda; OWN_NUM=2; keep_priority\n' % cases)
+        self.assertEqual(self.ash_run(INIT_HEADER, body).strip(), "11")
 
     def test_perch_partition_is_found_by_its_gpt_name(self):
         sysdir = os.path.join(self.tmp, "sys")

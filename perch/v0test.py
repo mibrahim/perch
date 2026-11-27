@@ -142,8 +142,8 @@ def check_install_layout(internal, usb):
     ug = image.read_gpt(usb)
     src = {p["name"]: p for p in ug["parts"]}
     want = [
-        ("PERCH-KERN-A", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (2, 1, 0)),
-        ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (0, 0, 0)),
+        ("PERCH-KERN-A", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (2, 0, 1)),
+        ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (1, 0, 1)),
         ("PERCH", image.BASIC_DATA_GUID, src["PERCH"], None),
     ]
     if "DEBIAN-ISO" in src:
@@ -255,6 +255,12 @@ def manifest_version(text):
 def file_sha(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+def kernel_flags(path):
+    """{GPT name: (priority, tries, successful)} of the ChromeOS kernel partitions."""
+    return {p["name"]: flags_of(p["attrs"]) for p in image.read_gpt(path)["parts"]
+            if p["type"] == image.CROS_KERNEL_GUID}
 
 
 def part_sha(path, part):
@@ -552,6 +558,21 @@ def stage_usb(run):
         s.q.send_key("up")
         time.sleep(4)
         run.check(st, "Up draws the first screen again", file_sha(s.shot("menu-after-up")) == file_sha(png))
+        # Information is a page of the graphical menu; leaving it with Enter starts nothing
+        for key in ("down", "down", "ret", "down", "down", "down"):  # More..., then its Information row
+            s.q.send_key(key)
+            time.sleep(2)
+        more = s.shot("menu-more")
+        s.q.send_key("ret")
+        time.sleep(4)
+        run.check(st, "Information opens in the graphical menu", file_sha(s.shot("menu-information")) != file_sha(more))
+        s.q.send_key("ret")  # on "Back"
+        time.sleep(4)
+        run.check(st, "Enter returns from Information to the same screen",
+                  file_sha(s.shot("menu-information-back")) == file_sha(more))
+        time.sleep(15)
+        run.check(st, "nothing was started and the serial menu still waits",
+                  "Starting: " not in s.con.buf[m.end():] and "kexec: loaded" not in s.con.buf[m.end():])
         pos = qemutest.power_off(s.con, pos)
         run.check(st, "Perch powers off from the menu", s.wait_exit(180) is not None)
     finally:
@@ -649,11 +670,12 @@ def stage_install(run):
     if code is None:
         raise StageFail("QEMU did not exit after Enter")
     problems = check_install_layout(run.internal, run.usb)
-    run.check(st, "internal GPT matches the layout of spec section 1 (names, types, sizes, A=2/1/0, B=0/0/0)",
+    run.check(st, "internal GPT matches the layout of spec section 1 (names, types, sizes, A=2/0/1, B=1/0/1)",
               not problems, "; ".join(problems))
     usbp = {p["name"]: p for p in image.read_gpt(run.usb)["parts"]}
     inp = {p["name"]: p for p in image.read_gpt(run.internal)["parts"]}
-    for kname, uname in (("PERCH-KERN-A", "PERCH-KERN"), ("DEBIAN-ISO", "DEBIAN-ISO")):
+    for kname, uname in (("PERCH-KERN-A", "PERCH-KERN"), ("PERCH-KERN-B", "PERCH-KERN"),
+                         ("DEBIAN-ISO", "DEBIAN-ISO")):
         if kname in inp and uname in usbp:
             same = part_sha(run.usb, usbp[uname]) == part_sha(run.internal, inp[kname])
             run.check(st, "%s is byte for byte the stick's %s" % (kname, uname), same)
@@ -674,24 +696,28 @@ def stage_internal(run):
     _require_file(run.internal, "the internal disk", "stage install")
     if not run.stage_passed("install"):
         raise StageFail("stage install did not pass; run it first")
-    boot = fakefw.boot(run.internal, run.firmware_dir(st))
-    s = Session(run, st, "internal", boot, internal=run.internal)
+    # twice: the firmware changes the boot flags at a start, and the second start depends on them
+    for nth, name in ((1, "internal"), (2, "internal-again")):
+        start_internal(run, st, name, nth, "PERCH-KERN-A", {"PERCH-KERN-A": (2, 0, 1), "PERCH-KERN-B": (1, 0, 1)})
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def start_internal(run, st, name, nth, slot, flags):
+    """One start from the internal disk alone: the firmware model picks `slot`, Perch's menu comes up, and
+    the kernel partitions then carry `flags`."""
+    boot = fakefw.boot(run.internal, run.firmware_dir("%s-%s" % (st, name)))
+    run.check(st, "start %d: the firmware picks %s" % (nth, slot), boot.name == slot, repr(boot))
+    s = Session(run, st, name, boot, internal=run.internal)
     try:
         view, entries, pos = menu_entries(s)
-        s.shot("menu")
-        run.check(st, "the menu comes up from the internal disk alone", True)
+        s.shot("menu-%s" % name)
+        run.check(st, "start %d: the menu comes up from the internal disk alone" % nth, True)
         qemutest.power_off(s.con, pos)
-        code = s.wait_exit(180)
-        run.check(st, "Perch powers off from the menu", code is not None)
+        run.check(st, "start %d: Perch powers off from the menu" % nth, s.wait_exit(180) is not None)
     finally:
         s.close(kill=True)
-    try:
-        a = [p for p in install.Disk(run.internal).slots if p.name == "PERCH-KERN-A"][0]
-        run.check(st, "PERCH-KERN-A is successful=1 tries=0 after the boot",
-                  flags_of(a.attrs) == (2, 0, 1), "priority %d tries %d successful %d" % flags_of(a.attrs))
-    except (install.InstallError, IndexError) as e:
-        run.check(st, "PERCH-KERN-A readable", False, str(e))
-    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+    got = kernel_flags(run.internal)
+    run.check(st, "start %d: boot flags afterwards %s" % (nth, flags), got == flags, str(got))
 
 
 def stage_debian(run):
@@ -847,17 +873,51 @@ def stage_states(run):
     new_ver = manifest_version(newer.read("perch/%s.manifest" % new_name).decode())
     old_name = fakefw.perch_fat(run.usb).read("perch/current").decode().strip()
     old_ver = manifest_version(fakefw.perch_fat(run.usb).read("perch/%s.manifest" % old_name).decode())
-    before = image.read_gpt(run.internal)["parts"]
-    # 2. a newer version on the stick: the update item; the new slot is written and gets booted
-    boot = fakefw.boot(run.usb_newer, run.firmware_dir(st + "-update"))
-    s = Session(run, st, "update", boot, stick=run.usb_newer, internal=run.internal)
+
+    def current():
+        return fakefw.perch_fat(run.internal).read("perch/current").decode().strip()
+
+    # 2. a newer version on the stick: the update item; the other slot is written
+    update_from_newer(run, st, "update", old_ver, new_ver)
+    kern = {p["name"]: p for p in image.read_gpt(run.internal)["parts"] if p["type"] == image.CROS_KERNEL_GUID}
+    got = kernel_flags(run.internal)
+    run.check(st, "after update: B is priority 2 tries 1, A priority 1 successful",
+              got == {"PERCH-KERN-A": (1, 0, 1), "PERCH-KERN-B": (2, 1, 0)}, str(got))
+    usbk = [p for p in image.read_gpt(run.usb_newer)["parts"] if p["name"] == "PERCH-KERN"][0]
+    run.check(st, "new slot holds this USB's kernel partition",
+              part_sha(run.internal, kern["PERCH-KERN-B"]) == part_sha(run.usb_newer, usbk))
+    bh = bundle_hashes(run.internal)
+    nb = bundle_hashes(run.usb_newer)
+    run.check(st, "the new version's bundle files are on the internal PERCH",
+              all(bh.get(k) == v for k, v in nb.items() if k.endswith(".sqfs") or k.endswith(".manifest")))
+    run.check(st, "the old version's bundle is kept", any(k == "%s.sqfs" % old_name for k in bh))
+    run.check(st, "perch/current still names the version that works", current() == old_name, current())
+    # 3. a failed update: the firmware spends B's try, and B never reaches its menu
+    lost = fakefw.boot(run.internal, run.firmware_dir(st + "-lost"))
+    run.check(st, "the firmware tries the new slot first", lost.name == "PERCH-KERN-B", repr(lost))
+    failed = {"PERCH-KERN-A": (1, 0, 1), "PERCH-KERN-B": (0, 0, 0)}
+    start_internal(run, st, "after-failed", 1, "PERCH-KERN-A", failed)
+    run.check(st, "after the failed update perch/current is still the old version", current() == old_name, current())
+    # 4. the stick offers the update again, and this time the new slot gets to its menu
+    update_from_newer(run, st, "update-again", old_ver, new_ver)
+    done = {"PERCH-KERN-A": (1, 0, 1), "PERCH-KERN-B": (2, 0, 1)}
+    for nth, name in ((1, "newslot"), (2, "newslot-again")):
+        start_internal(run, st, name, nth, "PERCH-KERN-B", done)
+    run.check(st, "perch/current now names the new version", current() == new_name, current())
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def update_from_newer(run, st, name, old_ver, new_ver):
+    """Boot the newer stick beside the installed disk and run "Update Perch" from its menu."""
+    boot = fakefw.boot(run.usb_newer, run.firmware_dir("%s-%s" % (st, name)))
+    s = Session(run, st, name, boot, stick=run.usb_newer, internal=run.internal)
     try:
         m = wait_menu(s)
         top = s.con.buf[:m.end()]
         up = re.search(r"Update Perch on this Chromebook \(%s\W+%s\)" % (re.escape(old_ver or ""),
                                                                     re.escape(new_ver or "")), top)
-        run.check(st, "newer stick offers 'Update Perch on this Chromebook (%s -> %s)'" % (old_ver, new_ver),
-                  bool(up))
+        run.check(st, "%s: the newer stick offers 'Update Perch on this Chromebook (%s -> %s)'"
+                  % (name, old_ver, new_ver), bool(up))
         if not up:
             raise StageFail("no update item")
         answer(s, "n\n")
@@ -866,50 +926,17 @@ def stage_states(run):
             raise StageFail("no 'Type yes' before the update")
         answer(s, "yes\n")
         done = s.con.wait_for(r"press Enter to restart", 3600, start=y.end())
-        run.check(st, "the update finishes and asks to restart", bool(done))
+        run.check(st, "%s: the update finishes and asks to restart" % name, bool(done))
         if not done:
             raise StageFail("the update did not finish")
         time.sleep(qemutest.MENU_SETTLE)
         answer(s, "\n")
         code = s.wait_exit(600)
-        run.check(st, "Perch restarts after the update", code is not None)
+        run.check(st, "%s: Perch restarts after the update" % name, code is not None)
         if code is None:
             raise StageFail("the update did not finish")
     finally:
         s.close(kill=True)
-    gpt = {p["name"]: p for p in image.read_gpt(run.internal)["parts"]}
-    kern = [p for p in image.read_gpt(run.internal)["parts"] if p["type"] == image.CROS_KERNEL_GUID]
-    flags = {p["num"]: flags_of(p["attrs"]) for p in kern}
-    other = [p for p in kern if p["name"] == "PERCH-KERN-B"][0]
-    active = [p for p in kern if p["name"] == "PERCH-KERN-A"][0]
-    run.check(st, "after update: new slot PERCH-KERN-B is priority 2 tries 1 successful 0",
-              flags[other["num"]] == (2, 1, 0), str(flags[other["num"]]))
-    run.check(st, "after update: old slot PERCH-KERN-A is priority 1 successful 1",
-              flags[active["num"]][0] == 1 and flags[active["num"]][2] == 1, str(flags[active["num"]]))
-    usbk = [p for p in image.read_gpt(run.usb_newer)["parts"] if p["name"] == "PERCH-KERN"][0]
-    run.check(st, "new slot holds this USB's kernel partition",
-              part_sha(run.internal, other) == part_sha(run.usb_newer, usbk))
-    bh = bundle_hashes(run.internal)
-    nb = bundle_hashes(run.usb_newer)
-    run.check(st, "the new version's bundle files are on the internal PERCH",
-              all(bh.get(k) == v for k, v in nb.items() if k.endswith(".sqfs") or k.endswith(".manifest")))
-    run.check(st, "the old version's bundle is kept", any(k == "%s.sqfs" % old_name for k in bh))
-    # 3. the new slot boots: it uses up its try and becomes successful
-    boot = fakefw.boot(run.internal, run.firmware_dir(st + "-newslot"))
-    run.check(st, "fakefw boots the new slot (p%d)" % other["num"], boot.num == other["num"], repr(boot))
-    s = Session(run, st, "newslot", boot, internal=run.internal)
-    try:
-        view, entries, pos = menu_entries(s)
-        s.shot("menu-new-slot")
-        qemutest.power_off(s.con, pos)
-        s.wait_exit(180)
-    finally:
-        s.close(kill=True)
-    final = {p["name"]: flags_of(p["attrs"]) for p in image.read_gpt(run.internal)["parts"]
-             if p["type"] == image.CROS_KERNEL_GUID}
-    run.check(st, "PERCH-KERN-B is successful=1 tries=0 after its boot",
-              final.get("PERCH-KERN-B") == (2, 0, 1), str(final.get("PERCH-KERN-B")))
-    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
 STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal,

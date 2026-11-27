@@ -335,6 +335,12 @@ static void countdown_stop(void) {
 	lv_label_set_text(count_lbl, "");
 }
 
+/* Nothing is chosen in the menu's first moments: an Enter or a click meant for what was on the screen
+ * before (a second press of "Enter to return", say) must not start a system. */
+#define ARM_MS 700
+static uint32_t shown_ms;
+static int armed(void) { return ps_now_ms() - shown_ms >= ARM_MS; }
+
 static void row_event(lv_event_t *e) {
 	int ri = (int)(intptr_t)lv_event_get_user_data(e);
 	lv_event_code_t code = lv_event_get_code(e);
@@ -344,6 +350,7 @@ static void row_event(lv_event_t *e) {
 		update_detail(ri);
 	} else if (code == LV_EVENT_CLICKED) {
 		countdown_stop();
+		if (!armed()) return;
 		int rec = row_rec[ri];
 		if (rec < 0) go_back();
 		else if (ps_streq(recs[rec].key, "-")) { if (recs[rec].more) open_sub(rec); }
@@ -354,6 +361,7 @@ static void row_event(lv_event_t *e) {
 static void more_event(lv_event_t *e) {
 	if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
 	countdown_stop();
+	if (!armed()) return;
 	int ri = (int)(intptr_t)lv_event_get_user_data(e);
 	if (row_rec[ri] >= 0) open_sub(row_rec[ri]);
 }
@@ -963,6 +971,8 @@ long perch_main(long argc, char **argv) {
 		return render_ppm(render_path);
 	}
 
+	lv_refr_now(disp);
+	shown_ms = ps_now_ms();
 	for (;;) {
 		uint32_t lv_ms = lv_timer_handler();
 		uint32_t now = ps_now_ms();

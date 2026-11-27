@@ -360,11 +360,9 @@ main_view() {
 	if [ $INSTALLED = 1 ]; then
 		flags=$(kpart_attrs "$OWN_PART")
 		out "  Perch is installed in $OWN_DISK partition $OWN_NUM ($flags)."
+		# after a try (or after u) the partition is not successful: the firmware set priority 0 before this ran
 		case "$flags" in *"tries 0, successful 0"*)
-			case "$flags" in
-				"priority 0,"*) out "  It is out of the boot order: the next power-on starts the previous system.";;
-				*) out "  Trial boot: the next power-on starts the previous system again unless you choose k.";;
-			esac;;
+			out "  Not kept: the next power-on starts the previous system again unless you choose k.";;
 		esac
 		out "  k) keep Perch (start it at every power-on)   u) take Perch out of the boot order"
 	fi
@@ -460,7 +458,19 @@ menu_model() {
 		fi
 		mm_s=$((mm_s + 1))
 	done
-	printf 'H\t%s\tMore\n' "$MORE_ID"; more_rows | rows_model "$MORE_ID"
+	# Information is a page of this menu, not a text screen: leaving it cannot start anything
+	mm_info=$((NMENU + 1))
+	printf 'H\t%s\tMore\n' "$MORE_ID"
+	more_rows | awk -F'\t' -v p=$mm_info 'BEGIN { OFS = "\t" } $1 == "i" { $3 = p } { print }' |
+		rows_model "$MORE_ID"
 	printf 'H\t%s\tSettings\n' "$SET_ID"; settings_rows | rows_model "$SET_ID"
+	info_model $mm_info
 	return 0
+}
+
+info_model() { # PAGE: the Information text as page PAGE of the model, lines that do nothing
+	printf 'H\t%s\tInformation\n' "$1"
+	( out() { printf '%s\n' "$*"; }; info ) | tr '\t' ' ' | while IFS= read -r im_l; do
+		[ -z "$im_l" ] || printf 'I\t%s\t-\t%s\t-\t0\n' "$1" "$im_l"
+	done
 }

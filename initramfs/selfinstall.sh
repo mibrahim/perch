@@ -359,8 +359,8 @@ perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid P
 		_pi_sa=$(si_field "$_pi_n" "$_pi_a" -S); _pi_pa=$(si_field "$_pi_n" "$_pi_a" -P)
 		_pi_sb=$(si_field "$_pi_n" "$_pi_b" -S); _pi_pb=$(si_field "$_pi_n" "$_pi_b" -P)
 		_pi_slot=""
-		if [ "$_pi_sa" = 1 ] && [ "$_pi_sb" = 1 ]; then
-			[ "$_pi_pa" -gt "$_pi_pb" ] && _pi_slot=A
+		if [ "$_pi_sa" = 1 ] && [ "$_pi_sb" = 1 ]; then # the firmware's choice: on a tie the lower number
+			_pi_slot=A
 			[ "$_pi_pb" -gt "$_pi_pa" ] && _pi_slot=B
 		elif [ "$_pi_sa" = 1 ]; then _pi_slot=A
 		elif [ "$_pi_sb" = 1 ]; then _pi_slot=B
@@ -493,7 +493,8 @@ si_write() { # DISK: erase DISK, write the layout, copy, verify, prepare PERCH, 
 			{ si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }
 	fi
 	out "Copying Perch to $_w_d ..."
-	si_copy "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_A_START" "$SI_K_SIZE" PERCH-KERN-A ||
+	si_copy "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_A_START" "$SI_K_SIZE" PERCH-KERN-A &&
+	si_copy "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_B_START" "$SI_K_SIZE" PERCH-KERN-B ||
 		{ si_fail "copying the kernel failed" "$_w_bad"; return 1; }
 	si_copy "$_w_src" "$SI_SRC_P_START" "$_w_n" "$SI_P_START" "$SI_P_SIZE" PERCH ||
 		{ si_fail "copying PERCH failed" "$_w_bad"; return 1; }
@@ -505,6 +506,7 @@ si_write() { # DISK: erase DISK, write the layout, copy, verify, prepare PERCH, 
 	si_drop_caches
 	out "Checking the copies against the source ..."
 	si_same "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_A_START" "$SI_K_SIZE" PERCH-KERN-A &&
+	si_same "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_B_START" "$SI_K_SIZE" PERCH-KERN-B &&
 	si_same "$_w_src" "$SI_SRC_P_START" "$_w_n" "$SI_P_START" "$SI_P_SIZE" PERCH || {
 		si_fail "a copy does not match its source (sha256)" "$_w_bad"; return 1; }
 	if [ $_w_np = 4 ]; then
@@ -513,10 +515,12 @@ si_write() { # DISK: erase DISK, write the layout, copy, verify, prepare PERCH, 
 	fi
 	si_prepare_perch "$_w_d" || { si_fail "could not prepare the PERCH partition of $_w_d" "$_w_bad"; return 1; }
 	out "Setting the boot flags ..."
-	$SI_CGPT add -i 1 -P 2 -T 1 -S 0 "$_w_n" >>"$LOG" 2>&1 &&
-	$SI_CGPT add -i 2 -P 0 -T 0 -S 0 "$_w_n" >>"$LOG" 2>&1
+	# Both slots hold the kernel that is running now, started by this firmware from the stick, so both are set
+	# successful at once: the firmware never switches off a successful slot, and B is there if A cannot be read.
+	$SI_CGPT add -i 2 -P 1 -T 0 -S 1 "$_w_n" >>"$LOG" 2>&1 &&
+	$SI_CGPT add -i 1 -P 2 -T 0 -S 1 "$_w_n" >>"$LOG" 2>&1
 	sync
-	if [ "$(si_flags "$_w_n" 1)" = "2 1 0" ] && [ "$(si_flags "$_w_n" 2)" = "0 0 0" ]; then
+	if [ "$(si_flags "$_w_n" 1)" = "2 0 1" ] && [ "$(si_flags "$_w_n" 2)" = "1 0 1" ]; then
 		log "selfinstall: installed on $_w_d from $OWN_DISK"
 		out ""
 		out "Perch is installed on $_w_d."
@@ -650,10 +654,10 @@ update_perch() { # the update from this USB stick; erases nothing; returns 0 whe
 		si_upd_abort "the bundle copies on PERCH do not match their source (sha256)"; return 1
 	fi
 	mv "$_u_dd/perch/.new.sqfs" "$_u_dd/perch/tools-$_u_new.sqfs" &&
-	mv "$_u_dd/perch/.new.manifest" "$_u_dd/perch/tools-$_u_new.manifest" &&
-	printf 'tools-%s\n' "$_u_new" > "$_u_dd/perch/.current.tmp" &&
-	mv "$_u_dd/perch/.current.tmp" "$_u_dd/perch/current" ||
-		{ si_upd_abort "writing the new bundle name on PERCH failed"; return 1; }
+	mv "$_u_dd/perch/.new.manifest" "$_u_dd/perch/tools-$_u_new.manifest" ||
+		{ si_upd_abort "naming the new bundle on PERCH failed"; return 1; }
+	# perch/current stays: the new Perch loads its own version's bundle and makes it current once its
+	# menu is up (set_current in init)
 	for _u_f in "$_u_dd"/perch/tools-*; do # older bundles go; the old and the new version stay
 		[ -e "$_u_f" ] || continue
 		case ${_u_f##*/} in

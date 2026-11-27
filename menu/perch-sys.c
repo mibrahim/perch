@@ -381,6 +381,10 @@ int ps_input_fds(int *fds, int max) {
 static void handle_event(struct ps_dev *d, const struct input_event_raw *e) {
 	if (e->type == EV_KEY) {
 		if (e->code == BTN_LEFT || e->code == BTN_TOUCH) {
+			if (d->touchpad) {
+				if (e->code == BTN_TOUCH) return;   /* a finger on the pad is not a click */
+				if (!cursor_seen) { if (e->value) cursor_moved(); return; }  /* nothing hidden is clicked */
+			}
 			d->phys = e->value != 0;
 			if (d->abs || d->rel) pointer_event(d->phys, 0);
 			return;
@@ -421,8 +425,10 @@ static void handle_event(struct ps_dev *d, const struct input_event_raw *e) {
 			}
 			if (!touching && d->was_touching && !d->phys && now - d->tap_t < 250 &&
 			    d->tap_moved < d->rangex / 25) {
-				pulse_until = now + 80; pulse_x = cur_x_fp >> 8; pulse_y = cur_y_fp >> 8;
-				pointer_event(1, 0);
+				if (cursor_seen) {
+					pulse_until = now + 80; pulse_x = cur_x_fp >> 8; pulse_y = cur_y_fp >> 8;
+					pointer_event(1, 0);
+				} else cursor_moved();   /* the first tap only shows the cursor */
 			}
 			d->was_touching = touching;
 			if (d->have_xy == 3) { d->prev_x = d->cur_x; d->prev_y = d->cur_y; d->have_prev = 1; }

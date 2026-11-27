@@ -216,12 +216,17 @@ installs itself**: menu entry **"Install Perch to this Chromebook"**, running fr
     Google's Chromebook Recovery Utility on another computer; **never press Space at the white
     "OS verification is off" screen** (that turns developer mode off, the firmware then refuses Perch and
     the laptop needs that recovery USB).
-* **Safe write:** write the kernel partition, read it back and compare SHA256, then set it
-  "try once" (`priority` highest, `tries=1`, `successful=0`). On the next power-on, Perch boots from the
-  internal disk and marks itself successful. If that boot fails, the firmware falls back on its own
-  (USB still works with Ctrl+U).
-* **Perch updates** use the A/B pair the same way: the new version goes to the other kernel partition as
-  "try once"; a failed update falls back to the old one automatically.
+* **Safe write:** write both kernel partitions, read them back and compare SHA256, then set both
+  successful: A at priority 2, B at priority 1. They hold the kernel that this firmware has just started from
+  the stick, and the firmware never switches off a successful partition; B is there if A cannot be read.
+  USB still works with Ctrl+U.
+* **Perch updates:** the new version goes to the slot that is not in use as "try once" (priority 2,
+  `tries=1`, `successful=0`) and the slot in use stays successful at priority 1. The firmware spends the
+  try **and sets priority 0** before the new kernel runs (vboot `GptUpdateKernelEntry`), so the new Perch,
+  once its menu is up, sets itself priority 2 successful and the other slot priority 1: fixed values, never
+  copied from the disk; a slot that is not successful is never given that bit by the other one. A new Perch
+  that does not get that far stays at 0, the old one starts again, and because `perch/current` changes only
+  when the new Perch reaches its menu, a stick offers the update again.
 * **Tools this adds to the image:** `cgpt` (Debian `cgpt`), `sgdisk`/`sfdisk`, `mkfs.vfat`/`mkfs.ext4`:
   about 2–3 MB.
 * **Testing:** the fake laptop gets a second virtio disk playing the internal drive: install from the
@@ -355,8 +360,8 @@ Debian arm64 container/VM; decide in phase 2.
    the text menu, with the reason.
 2. **Install Perch to this Chromebook** from the menu: lists the internal disk and what will be erased, asks
    for `ERASE`, writes `PERCH-KERN-A`, `PERCH-KERN-B`, `PERCH` and `DEBIAN-ISO`, leaves the rest free,
-   checks every copy by SHA256 and sets the new slot "try once". With a newer stick: update in the other
-   slot without erasing anything.
+   checks every copy by SHA256 and sets both kernel slots successful (A before B). With a newer stick:
+   update in the other slot, "try once", without erasing anything.
 3. **Boot from the internal disk** without the stick: menu, disk scan, boot what is found; the running
    slot marks itself successful.
 4. **Install a Linux** from the built-in Debian 13 netinst (`DEBIAN-ISO`, pinned by version and SHA256) or

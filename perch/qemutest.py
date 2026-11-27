@@ -738,8 +738,8 @@ def run_installed(name, info, kimg, initrd, kcmd, tmeta, work, timeout):
         notes.append("try-once failed (rc %d, p4 %s): %s" % (rc, slot.flags(), out.getvalue()[-600:]))
         return finish(False)
     notes.append("try-once wrote Perch into p4: " + slot.flags())
-    # what the firmware does before starting it: use up the try
-    subprocess.run(["cgpt", "add", "-i", "4", "-T", "0", disk], check=True)
+    # what the firmware does before starting it: spending the last try also sets priority 0
+    subprocess.run(["cgpt", "add", "-i", "4", "-P", "0", "-T", "0", disk], check=True)
 
     args = qemu_cmdline(kcmd, ids["p4"])
     cmd = QEMU_BASE + ["-kernel", kimg, "-initrd", initrd, "-append", args,
@@ -759,8 +759,8 @@ def run_installed(name, info, kimg, initrd, kcmd, tmeta, work, timeout):
         if not m:
             return finish(False)
         menu = con.buf[:m.end()]
-        trial = re.search(r"Perch is installed in vda partition 4 \(priority 11, tries 0, successful 0\)", menu)
-        if not trial or "Trial boot" not in menu:
+        trial = re.search(r"Perch is installed in vda partition 4 \(priority 0, tries 0, successful 0\)", menu)
+        if not trial or "Not kept" not in menu:
             ok = False
             notes.append("the menu does not say this is a trial boot of the installed Perch")
         try:

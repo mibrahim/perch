@@ -67,7 +67,7 @@ gui_handback() { # real-hardware rule (HP 11a): text mode back, framebuffer clea
 	dd if=/dev/zero of=/dev/fb0 bs=64k 2>/dev/null
 	printf '\033c' > /dev/tty1 2>/dev/null
 	chvt 2 2>/dev/null; chvt 1 2>/dev/null
-	case $CHOICE in [0-9]*) out "Starting ...";; *) out "";; esac
+	case $CHOICE in [1-9]*) out "Starting ...";; *) out "";; esac  # 0 is "back"
 	sleep 1
 }
 

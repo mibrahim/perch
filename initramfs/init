@@ -166,7 +166,6 @@ OWN_DISK=""
 OWN_PART=""
 INSTALLED=0        # 1: booted from a kernel partition of a disk that has no Perch state partition
 OWN_NUM=""         # our partition number (installed mode)
-OWN_PRIO=""        # our boot priority when Perch started
 LOG_SECTORS=4096   # installed mode: logs go to the last 2 MiB of Perch's own kernel partition
 LOG_START=""       # first sector of that area, relative to the partition
 
@@ -248,7 +247,6 @@ find_installed() { # no state partition: are we Perch installed into a kernel pa
 	case "$KP_CMDLINE" in *perch.kpart=*) ;; *) log "no state partition on $OWN_DISK"; return;; esac
 	INSTALLED=1
 	OWN_NUM=$(cat "/sys/class/block/$OWN_PART/partition")
-	OWN_PRIO=$(own_flag priority)
 	size=$(cat "/sys/class/block/$OWN_PART/size")
 	start=$((size - LOG_SECTORS))
 	# only behind the signed kernel blob, with 1 MiB to spare for what follows the FIT inside it
@@ -258,10 +256,6 @@ find_installed() { # no state partition: are we Perch installed into a kernel pa
 	else
 		log "installed on $OWN_DISK partition $OWN_NUM; no room for logs behind the kernel"
 	fi
-}
-
-own_flag() { # priority | tries | successful of our own partition, read from the disk
-	kpart_attrs "$OWN_PART" | tr ',' '\n' | awk -v n="$1" '$1 == n { print $2 }'
 }
 
 diag() { # hardware overview for the log
@@ -1081,11 +1075,42 @@ set_own_flags() { # cgpt options: change the boot flags of Perch's own partition
 	save_log
 }
 
+# After an update: this version has reached its menu, so its bundle becomes the current one. Until then
+# perch/current names the version that works, and a stick keeps offering the update that failed.
+set_current() {
+	_sc=tools-${VERSION%% *}
+	state_open || { log "perch/current not updated: PERCH cannot be mounted"; return 1; }
+	_sc_d=${STATE_DIR:-/state}/perch
+	if [ -f "$_sc_d/$_sc.manifest" ] && [ "$(head -n 1 "$_sc_d/current" 2>/dev/null)" != "$_sc" ]; then
+		echo "$_sc" > "$_sc_d/.current.tmp" && mv "$_sc_d/.current.tmp" "$_sc_d/current" &&
+			log "perch/current is now $_sc"
+	fi
+	state_close
+}
+
+# The priority a kept Perch gets: one above the other kernel partitions of its disk that the firmware could
+# start, at most 15. Never our own value on the disk: the firmware set it to 0 when it spent our last try.
+keep_priority() {
+	_kp=0
+	for _kp_p in "$SYSBLK/$OWN_DISK/$OWN_DISK"*; do
+		_kp_n=$(cat "$_kp_p/partition" 2>/dev/null)
+		[ -n "$_kp_n" ] && [ "$_kp_n" != "$OWN_NUM" ] || continue
+		[ "$(cgpt show -i "$_kp_n" -t "/dev/$OWN_DISK" 2>/dev/null)" = FE3A2A5D-4F32-41A7-B725-ACCC3285A309 ] || continue
+		[ "$(cgpt show -i "$_kp_n" -S "/dev/$OWN_DISK" 2>/dev/null)" = 1 ] ||
+			[ "$(cgpt show -i "$_kp_n" -T "/dev/$OWN_DISK" 2>/dev/null)" -gt 0 ] 2>/dev/null || continue
+		_kp_v=$(cgpt show -i "$_kp_n" -P "/dev/$OWN_DISK" 2>/dev/null)
+		[ "${_kp_v:-0}" -gt "$_kp" ] && _kp=$_kp_v
+	done
+	_kp=$((_kp + 1))
+	[ $_kp -le 15 ] || _kp=15
+	echo $_kp
+}
+
 keep_perch() {
 	out ""
 	out "Perch will start at every power-on (Ctrl+D). Your systems stay in its menu."
 	out "If kexec to your system does not work, choose u to go back before relying on this."
-	confirm "Keep Perch?" && set_own_flags -P "$OWN_PRIO" -T 0 -S 1
+	confirm "Keep Perch?" && set_own_flags -P "$(keep_priority)" -T 0 -S 1
 }
 
 remove_perch() {
@@ -1178,7 +1203,8 @@ main() {
 	if [ -n "$STATE_DEV" ] && [ $INSTALLED = 0 ] && [ -n "$OWN_NUM" ]; then
 		case "$(readlink -f "$SYSBLK/$OWN_DISK" 2>/dev/null)" in
 			*/usb*) ;;
-			*) pf_mark_successful "$OWN_DISK" "$OWN_NUM" "$(kpart_attrs "$OWN_PART")";;
+			*) pf_mark_successful "$OWN_DISK" "$OWN_NUM" "$(kpart_attrs "$OWN_PART")"
+				[ -z "$PF_PROMOTED" ] || set_current;;
 		esac
 	fi
 	save_log

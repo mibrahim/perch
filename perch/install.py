@@ -471,11 +471,15 @@ def read_logs(disk, slot):
         return None
 
 
+def keep_priority(disk, s):
+    """One above the other kernel partitions the firmware could start, at most 15. The firmware sets
+    priority 0 when it spends the last try, so a tried Perch has no priority of its own left."""
+    return min(max([o.priority for o in disk.slots if o.num != s.num and o.bootable], default=0) + 1, 15)
+
+
 def keep(disk, a):
     s = perch_slot(disk, a.partition)
-    if s.priority == 0:
-        raise InstallError("Perch is out of the boot order; run --try-once again")
-    if s.successful:
+    if s.successful and s.priority > 0:
         print("Perch (partition %d) is already kept: %s" % (s.num, s.flags()))
         return
     logs = read_logs(disk, s)
@@ -487,7 +491,7 @@ def keep(disk, a):
         if not started:
             raise InstallError(
                 "there is no log showing that Perch reached its menu. If you saw the menu work, add "
-                "--force.\nA kept Perch that does not start can only be passed by booting from USB "
+                "--force; if not, run --try-once again.\nA kept Perch that does not start can only be passed by booting from USB "
                 "(Ctrl+U).")
     if firmware_choice(disk.slots, skip=[s.num]) is None:
         print("Warning: no other partition is bootable; there will be no fallback.")
@@ -496,8 +500,9 @@ def keep(disk, a):
               "start is tried at every Ctrl+D with NO automatic way back; you would need a USB stick "
               "(Ctrl+U) to undo it.")
     print("Perch (partition %d) will start at every Ctrl+D boot." % s.num)
+    priority = s.priority or keep_priority(disk, s)
     confirm("keep", a.yes)
-    set_flags(disk, s.num, s.priority, 0, 1)
+    set_flags(disk, s.num, priority, 0, 1)
     print("Kept. To go back:  sudo perch install --undo --disk %s" % disk.path)
 
 

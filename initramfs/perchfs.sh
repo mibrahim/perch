@@ -161,16 +161,26 @@ pf_load() { # DEV
 	return 0
 }
 
-# Self-installed Perch: when its own kernel partition (OWN_DISK partition OWN_NUM, with the attributes
-# ATTRS of kpart_attrs: "priority N, tries N, successful N") is not yet successful, mark it successful
-# with tries 0 and keep its priority. Called once the menu is ready. Returns 1 if cgpt fails.
-pf_mark_successful() { # DISK NUM ATTRS
-	case "$3" in *"successful 0"*) ;; *) return 0;; esac
-	_pm_prio=$(echo "$3" | tr ',' '\n' | awk '$1 == "priority" { print $2; exit }')
-	if $PF_CGPT add -i "$2" -P "${_pm_prio:-0}" -T 0 -S 1 "/dev/$1" >>"${PF_LOG:-/dev/null}" 2>&1; then
-		pf_log "marked successful: partition $2 of $1 ($3 before)"
-	else
+# Self-installed Perch, called once the menu is ready, for its own kernel partition (partition NUM of DISK,
+# ATTRS as kpart_attrs prints them). When it is not successful, or has priority 0, it becomes the successful
+# first choice (priority 2, tries 0), and the other Perch kernel partition goes behind it (priority 1) if that
+# one is successful. The priorities are fixed values, never copied from the disk: the firmware sets priority 0
+# when it spends the last try, before Perch runs. Returns 1 if cgpt cannot set our own flags.
+pf_mark_successful() { # DISK NUM ATTRS; sets PF_PROMOTED=1 when it changed our own flags
+	PF_PROMOTED=""
+	case "$3" in *"priority 0,"*|*"successful 0"*) ;; *) return 0;; esac
+	if ! $PF_CGPT add -i "$2" -P 2 -T 0 -S 1 "/dev/$1" >>"${PF_LOG:-/dev/null}" 2>&1; then
 		pf_log "could not mark partition $2 of $1 successful"
 		return 1
 	fi
+	pf_log "marked successful: partition $2 of $1 ($3 before)"
+	PF_PROMOTED=1
+	for _pm_l in PERCH-KERN-A PERCH-KERN-B; do
+		_pm_n=$($PF_CGPT find -1 -n -l $_pm_l "/dev/$1" 2>/dev/null)
+		[ -n "$_pm_n" ] && [ "$_pm_n" != "$2" ] || continue
+		[ "$($PF_CGPT show -i "$_pm_n" -S "/dev/$1" 2>/dev/null)" = 1 ] || continue
+		$PF_CGPT add -i "$_pm_n" -P 1 "/dev/$1" >>"${PF_LOG:-/dev/null}" 2>&1 ||
+			pf_log "could not move partition $_pm_n of $1 behind partition $2"
+	done
+	return 0
 }

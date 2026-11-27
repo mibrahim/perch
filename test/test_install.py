@@ -216,8 +216,8 @@ class Base(unittest.TestCase):
                         "-S", str(successful), self.img], check=True, capture_output=True)
 
     def firmware_uses_try(self, num):
-        """The firmware spent the one try of partition num: tries 0, not successful."""
-        subprocess.run(["cgpt", "add", "-i", str(num), "-T", "0", self.img], check=True,
+        """The firmware spent the one try of partition num: tries 0 and priority 0, not successful."""
+        subprocess.run(["cgpt", "add", "-i", str(num), "-P", "0", "-T", "0", self.img], check=True,
                        capture_output=True)
 
     def flags(self, num):
@@ -716,13 +716,13 @@ class RetryAndKeepTest(Base):
         self.assertIn("already kept", out)
         self.assertEqual(sha(self.img), before)
 
-    def test_keep_refused_when_out_of_boot_order(self):
-        self.cgpt_set(2, 0, 0, 0)
-        before = sha(self.img)
+    def test_keep_restores_the_priority_the_firmware_cleared(self):
+        # after the try the firmware leaves 0/0/0: keep goes one above the other kernels again
+        self.firmware_uses_try(2)
+        self.assertEqual(self.flags(2), (0, 0, 0))
         rc, out, err = self.cli(["--keep", "--force"], self.booted(1))
-        self.assertEqual(rc, 1)
-        self.assertIn("out of the boot order", err)
-        self.assertEqual(sha(self.img), before)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.flags(2), (11, 0, 1))
 
 
 # ================================================================ logs

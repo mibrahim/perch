@@ -159,6 +159,10 @@ class GuiShellTest(unittest.TestCase):
         self.assertIn("gui 3", out.splitlines())   # the handback prints "Starting ..." after it
         self.assertIn("restored", self.read_stub_log())
 
+    def test_back_is_not_announced_as_a_start(self):
+        out, _ = self.ash('CHOICE=0; gui_handback; CHOICE=12; gui_handback')
+        self.assertEqual(out.split("\n")[:2], ["", "Starting ..."])
+
     def test_failed_binary_reports_failed(self):
         fifo = os.path.join(self.run_dir, "choice")
         os.mkfifo(fifo)

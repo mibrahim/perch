@@ -4,8 +4,10 @@
 
 boot() does what depthcharge does for a ChromeOS kernel partition: pick the partition the
 firmware starts (install.firmware_choice: highest priority among the bootable ones, the lower
-number on a tie), and if it is not marked successful use up one try (tries minus one, written
-back to both GPT copies with fresh CRCs). Then it takes the kernel and initramfs out of the signed
+number on a tie), and if it is not marked successful use up one try, written back to both GPT
+copies with fresh CRCs before the kernel runs. As in vboot_reference (cgptlib,
+GptUpdateKernelEntry): with more than one try left tries goes down by one; spending the last try
+sets tries 0 AND priority 0. A successful partition is never changed. Then it takes the kernel and initramfs out of the signed
 kpart (qemutest.kpart_contents) and the command line, with %U replaced by the partition's
 PARTUUID in lower case and "console=ttyAMA0" put in front.
 
@@ -177,13 +179,18 @@ def boot(path, work, console=CONSOLE):
         except FakeFWError as e:
             print("fakefw: skipping: %s" % e)
             skip.add(slot.num)
+            if not slot.successful:  # a bad entry: switched off
+                rewrite_gpt(path, set_attrs(slot.num, image.cros_attrs(0, 0, False)))
             continue
         before = slot.flags()
         if not slot.successful:
-            attrs = image.cros_attrs(slot.priority, slot.tries - 1, False)
+            left = slot.tries - 1
+            priority = slot.priority if left > 0 else 0
+            attrs = image.cros_attrs(priority, max(left, 0), False)
             rewrite_gpt(path, set_attrs(slot.num, attrs))
             check_gpt(path)
-            print("fakefw: p%d %s: tries %d -> %d" % (slot.num, slot.name, slot.tries, slot.tries - 1))
+            print("fakefw: p%d %s: tries %d -> %d, priority %d -> %d" % (
+                slot.num, slot.name, slot.tries, max(left, 0), slot.priority, priority))
         else:
             print("fakefw: p%d %s: %s, tries unchanged" % (slot.num, slot.name, before))
         return Boot(slot, kernel, initrd, command_line(kcmd, slot.guid, console))
