@@ -124,6 +124,7 @@ def preseed_text(root_password, user, user_password):
         "d-i pkgsel/upgrade select none",
         "popularity-contest popularity-contest/participate boolean false",
         "d-i nobootloader/confirmation_common boolean true",
+        "d-i finish-install/reboot_in_progress note",
         "d-i debian-installer/exit/poweroff boolean true",
         "",
     ])

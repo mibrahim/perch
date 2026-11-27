@@ -171,7 +171,7 @@ offer_set() {
 	set -- $(install_offer 2>/dev/null)
 	case $1 in
 	install) OFFER_KIND=install; OFFER_LABEL="Install Perch to this Chromebook";;
-	update) OFFER_KIND=update; OFFER_LABEL="Update Perch on this Chromebook ($2 → $3)";;
+	update) OFFER_KIND=update; OFFER_LABEL="Update Perch on this Chromebook ($2 -> $3)";;
 	reinstall) OFFER_KIND=reinstall; OFFER_LABEL="Reinstall Perch (erases the internal disk)";;
 	esac
 }
@@ -437,7 +437,18 @@ info() {
 # ------------------------------------------------------------------ the graphical menu's model
 # The model (design section 8) on stdout: H (headings), I (items), D (the default). No status lines: warnings
 # go to perch.log and the Information screen.
-menu_model() {
+menu_model() { model_records | model_ascii; }
+
+# The menu's fonts hold ASCII (and two signs Perch does not use): names read from disks and from the machine
+# get look-alikes for common punctuation and one "?" for each run of other characters, never an empty box.
+model_ascii() {
+	# the bytes of: right arrow, ellipsis, en and em dash, single and double curly quotes (this file stays ASCII)
+	_ma=$(printf 's/\342\206\222/->/g;s/\342\200\246/.../g;s/\342\200\223/-/g;s/\342\200\224/-/g')
+	_mq=$(printf 's/\342\200\230/\047/g;s/\342\200\231/\047/g;s/\342\200\234/"/g;s/\342\200\235/"/g')
+	sed -e "$_ma" -e "$_mq" -e 's/[^[:blank:] -~]\{1,\}/?/g'
+}
+
+model_records() {
 	case $OFFER_KIND in
 	install) printf 'I\t0\tn\t%s\tCopies Perch to the internal disk, which is erased. You confirm first.\t0\n' "$OFFER_LABEL";;
 	update) printf 'I\t0\tn\t%s\tUpdates Perch only; your systems and files stay. You confirm first.\t0\n' "$OFFER_LABEL";;

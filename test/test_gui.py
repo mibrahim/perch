@@ -12,6 +12,7 @@ Run from the project root:  python3 -m unittest discover -s test -p test_gui.py
 """
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -191,6 +192,40 @@ class GuiShellTest(unittest.TestCase):
     def test_console_check_says_when_restoring_did_not_help(self):
         out, _ = self.ash('console_check', env={"STUB_MODE_OUT": "graphics", "STUB_STUCK": "1"})
         self.assertEqual(out.splitlines()[-1], "  console graphics mode")
+
+
+class FontTest(unittest.TestCase):
+    """Every character Perch itself writes into the graphical menu is in the menu's fonts."""
+
+    SOURCES = ("initramfs/init", "initramfs/menu.sh", "initramfs/gui.sh", "initramfs/selfinstall.sh",
+               "initramfs/perchfs.sh", "initramfs/dtb.sh", "initramfs/grub.awk", "menu/perch-gui.c")
+
+    def font_characters(self):
+        """The characters every enabled Montserrat font has, from the generator options each file records."""
+        with open(os.path.join(ROOT, "menu", "lv_conf.h")) as f:
+            sizes = re.findall(r"^#define LV_FONT_MONTSERRAT_(\d+) +1\b", f.read(), re.M)
+        self.assertTrue(sizes)
+        common = None
+        for size in sizes:
+            path = os.path.join(ROOT, "menu", "lvgl", "src", "font", "lv_font_montserrat_%s.c" % size)
+            with open(path) as f:
+                ranges = re.search(r"--font Montserrat-Medium\.ttf -r (\S+)", f.read(4096)).group(1)
+            chars = set()
+            for part in ranges.split(","):
+                lo, _, hi = part.partition("-")
+                chars.update(range(int(lo, 0), int(hi or lo, 0) + 1))
+            common = chars if common is None else common & chars
+        return common
+
+    def test_labels_use_only_characters_the_fonts_have(self):
+        have = self.font_characters()
+        self.assertNotIn(0x2192, have)  # the arrow that showed as an empty box
+        bad = []
+        for name in self.SOURCES:
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    bad += ["%s:%d U+%04X" % (name, n, ord(c)) for c in line if ord(c) > 0x7E and ord(c) not in have]
+        self.assertEqual(bad, [])
 
 
 @unittest.skipUnless(built_binary() and runs_here(BIN or ""), "perch-gui cannot be built or run here")

@@ -255,9 +255,9 @@ class MenuTest(unittest.TestCase):
                 'install_offer() { echo reinstall; }\noffer_set\nVIEW=7\nmenu\necho @@\n')
         main, more = self.views(self.ash(body, scan=True))
         self.assertEqual(main[1:5], ["Perch", "",
-                                     "  n) Update Perch on this Chromebook (1.2.0 → 1.3.0)", ""])
+                                     "  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", ""])
         self.assertIn("  n) Reinstall Perch (erases the internal disk)", more)
-        self.assertNotIn("  n) Update Perch on this Chromebook (1.2.0 → 1.3.0)", more)
+        self.assertNotIn("  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", more)
 
     def test_countdown_line_above_the_prompt(self):
         body = "countdown_start\nmenu\n"
@@ -390,6 +390,14 @@ class MenuTest(unittest.TestCase):
         lines = [x.split("\t") for x in out if x.startswith("I\t9\t")]
         self.assertTrue(lines and all(x[2] == "-" and x[5] == "0" for x in lines), lines)
         self.assertTrue(any("entries not in the menu" in x[3] for x in lines), lines)
+
+    def test_model_names_keep_to_the_menu_font(self):
+        text = ('I\t0\t1\tUbuntu 26.04 \u2013 \u201cResolute\u201d\u2019s \u2192 more\u2026\t-\t0\n'
+                'I\t0\t2\tD\u00e9bian \u65e5\u672c ISO\t-\t0\n')
+        self.write(os.path.join(self.tmp, "names"), text)
+        out = self.ash('model_ascii < "%s"\n' % os.path.join(self.tmp, "names"))
+        self.assertEqual(out, 'I\t0\t1\tUbuntu 26.04 - "Resolute"\'s -> more...\t-\t0\n'
+                              'I\t0\t2\tD?bian ? ISO\t-\t0\n')
 
     def test_wifi_line_of_the_handed_over_tree(self):
         if not all(shutil.which(t) for t in ("dtc", "fdtget")):
