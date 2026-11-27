@@ -365,7 +365,11 @@ Debian arm64 container/VM; decide in phase 2.
 3. **Boot from the internal disk** without the stick: menu, disk scan, boot what is found; the running
    slot marks itself successful.
 4. **Install a Linux** from the built-in Debian 13 netinst (`DEBIAN-ISO`, pinned by version and SHA256) or
-   from any installer on a USB stick, and boot the installed system through Perch.
+   from any installer on a USB stick, and boot the installed system through Perch. Perch appends two files
+   to the built-in installer's initramfs: one makes it find its media in a partition of the internal disk,
+   one keeps the ChromeOS kernel partitions marked (guided partitioning otherwise takes the mark off, and
+   the firmware no longer starts the disk). Never a preseed file there: d-i then runs on one console only,
+   the serial port on a Chromebook. Installers from a USB stick do not get these files yet.
 
 The menu (v0): one line per installed system and per installer, grouped by drive (internal, SD, USB),
 then the built-in installer, then "More..."; everything else (other modes and kernels, rescue, settings,

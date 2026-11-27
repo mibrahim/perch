@@ -170,7 +170,7 @@ def di_overlay():
     ov = cpio.Initramfs(mtime=int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0"))
     for name, dst, mode in (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
                             ("perch-media", "usr/bin/perch-media", 0o755),
-                            ("preseed.cfg", "preseed.cfg", 0o644)):
+                            ("partman-cros-keep", "usr/lib/partman/update.d/20perch-cros", 0o755)):
         with open(os.path.join(src, name), "rb") as f:
             ov.file(dst, f.read(), mode)
     return gzip.compress(ov.to_cpio(), 9, mtime=0)

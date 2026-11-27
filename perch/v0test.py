@@ -596,7 +596,9 @@ def stage_usb(run):
         run.check(st, "the menu had given the console back itself", "console was in graphics mode" not in after)
     finally:
         s.close(kill=True)
-    # a third start: the graphical installer, with Perch's additions in its initramfs, up to its first screen
+    # a third start: the graphical installer, with Perch's additions in its initramfs, up to its first screen.
+    # Its command line stays as the ISO has it: no console= word, so the device tree's serial port is the
+    # preferred console, as on the Chromebook, and the screen must still show the installer
     s = Session(run, st, "stick-gtk", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
                 internal=run.internal, smp=8, accel="tcg,thread=multi")
     try:
@@ -604,13 +606,9 @@ def stage_usb(run):
         n, _t = find_entry(entries, DEBIAN_INSTALLER)
         if n is None:
             raise StageFail("no installer entry")
-        answer(s, "%se\n" % n)
-        ed = s.con.wait_for(EDIT_RE, 120, start=pos)
-        if not ed:
-            raise StageFail("the command line editor did not open")
-        answer(s, "--- quiet console=tty1\n")  # on the screen: a serial console gets the text installer
-        k = s.con.wait_for(r"console (\w+) mode", 600, start=ed.end())
-        after = s.con.buf[ed.end():]
+        answer(s, "%s\n" % n)
+        k = s.con.wait_for(r"console (\w+) mode", 600, start=pos)
+        after = s.con.buf[pos:]
         run.check(st, "the graphical installer is started with Perch's additions",
                   k is not None and "Starting: Graphical install" in after and "installer.initrd" in after)
         colours, deadline = 0, time.time() + 900

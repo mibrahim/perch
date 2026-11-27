@@ -82,9 +82,34 @@ class InstallerOverlayTest(unittest.TestCase):
         data = gzip.decompress(build.di_overlay())
         self.assertTrue(data.startswith(b"070701"))
         for name in (b"usr/lib/debian-installer-startup.d/S34perch-media\0", b"usr/bin/perch-media\0",
-                     b"preseed.cfg\0", b"TRAILER!!!\0"):
+                     b"usr/lib/partman/update.d/20perch-cros\0", b"TRAILER!!!\0"):
             self.assertIn(name, data)
-        self.assertNotIn(b"usr/lib/partman", data)  # the partitioner stays Debian's
+        # a preseed file makes the installer use one console only (on a Chromebook the serial port)
+        self.assertNotIn(b"preseed.cfg", data)
+
+    def test_partitioner_keeps_chromeos_kernel_partitions(self):
+        hook = os.path.join(build.REPO, "initramfs", "debian-installer", "partman-cros-keep")
+        with tempfile.TemporaryDirectory() as d:
+            cases = [  # id, name, method, method-old, method afterwards
+                ("a", "KERN-A", None, "cros", "cros"),             # guided partitioning set it aside
+                ("b", "PERCH-KERN-A", None, None, "cros"),         # Perch's, whatever the history
+                ("c", "PERCH-KERN-B", "ext4", "cros", "ext4"),     # the user's choice stays
+                ("d", "DEBIAN-ISO", None, None, None),
+                ("e", "", None, "format", None)]
+            for pid, name, method, old, want in cases:
+                os.mkdir(os.path.join(d, pid))
+                for fname, text in (("method", method), ("method-old", old)):
+                    if text:
+                        with open(os.path.join(d, pid, fname), "w") as f:
+                            f.write(text + "\n")
+                subprocess.run(["sh", hook, d, "1", pid, "1000", "primary", "unknown", "/dev/vda1", name], check=True)
+                path = os.path.join(d, pid, "method")
+                got = None
+                if os.path.exists(path):
+                    with open(path) as f:
+                        got = f.read().strip()
+                self.assertEqual(got, want, (pid, name))
+            self.assertEqual(subprocess.run(["sh", hook, d, "1", "free-space", "1", "pri/log", "free", "", ""]).returncode, 0)
 
     def test_hook_adds_the_partition_to_the_media_search_only_when_the_line_is_known(self):
         hook = os.path.join(build.REPO, "initramfs", "debian-installer", "S34perch-media")

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Added by Perch to the Debian installer (/lib/partman/update.d/20perch-cros). Guided partitioning first
+# forgets the "method" of every existing partition (it keeps it as method-old), and partman-cros then takes
+# the ChromeOS kernel flag off any partition whose method is not "cros" (21cros_sync_flag): the partition
+# gets an ordinary Linux type and the firmware no longer starts it. This runs just before that and puts the
+# method back for partitions that had it, and for Perch's kernel partitions.
+# Arguments, as for all of update.d: device, number, id, size, type, filesystem, path, name.
+dev=$1
+id=$3
+name=$8
+[ -n "$id" ] && [ -d "$dev/$id" ] || exit 0
+[ ! -f "$dev/$id/method" ] || exit 0
+old=
+[ -f "$dev/$id/method-old" ] && old=$(cat "$dev/$id/method-old")
+case "$old/$name" in
+	cros/*|*/PERCH-KERN-*) echo cros > "$dev/$id/method";;
+esac
+exit 0

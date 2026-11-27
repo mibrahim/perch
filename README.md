@@ -190,11 +190,17 @@ old one starts again if it fails.
 
 * **Debian 13:** choose **Install Debian 13** (built in). It is Debian's own network installer, so **the
   bundled Debian installer needs a network connection; on Chromebooks where its Wi-Fi does not work, use a
-  full installer ISO on a USB stick.** Install into the free space of the internal disk and leave the
-  partitions named `PERCH...` and `DEBIAN-ISO` alone. If the installer says it cannot install a boot
-  loader, continue: that is expected, Perch is the boot loader.
+  full installer ISO on a USB stick.** At partitioning choose **Guided - use the largest continuous free
+  space**, never the entire disk, and leave the partitions named `PERCH...` and `DEBIAN-ISO` alone. If the
+  installer says it cannot install a boot loader, continue: that is expected, Perch is the boot loader.
 * **Another distro:** write its installer ISO to a second USB stick, plug it in, and choose it in the Perch
   menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC.
+
+> **An installer from your own USB stick can stop Perch starting from the internal disk.** Debian's
+> guided partitioning turns Perch's two kernel partitions into ordinary Linux partitions; Perch prevents
+> that only in the built-in installer so far. Nothing is lost: start Perch from its USB stick, open a
+> rescue shell (More... → Text menu → `s`) and run `cgpt add -i 1 -t kernel /dev/mmcblk0` and the same
+> with `-i 2`. Do not choose "Install Perch" there, it erases the disk.
 
 ![The Ubuntu 26.04.1 desktop installer, started by Perch in the QEMU test machine](docs/screenshots/qemu-ubuntu-installer.png)
 
