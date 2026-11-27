@@ -150,8 +150,9 @@ read_choice() {
 		CHOICE_TTY=""; CHOICE=""
 		# a background job ending (the delayed log save) interrupts read: just read again
 		until read -r CHOICE_TTY CHOICE <&3; do :; done 2>/dev/null
-		kill $pids 2>/dev/null
-		wait $pids 2>/dev/null  # only these: the delayed log save must keep running
+		# Only these are waited for: the delayed log save must keep running. With the screen as the only
+		# console and the graphical menu up there are none, and a bare "wait" would wait for that save.
+		if [ -n "$pids" ]; then kill $pids 2>/dev/null; wait $pids 2>/dev/null; fi
 		[ "$CHOICE" = pause ] || break
 		_rc_secs=""  # Esc: no countdown from now on; the readers wait again
 	done
@@ -995,6 +996,14 @@ add_installer_overlay() { # changes INITRD
 	fi
 }
 
+installer_additions() { # FLAGS: for an installer in a DEBIAN-ISO partition; letter p leaves it as it is
+	[ "$GPTNAME" = DEBIAN-ISO ] || return 0
+	case "$1" in
+		*p*) log "installer: left unchanged (letter p)"; out "installer: unchanged, without Perch's media search";;
+		*) add_installer_overlay;;
+	esac
+}
+
 boot_entry() { # N FLAGS (see the menu)
 	. "$RUN/e/$1"
 	flags=$2
@@ -1004,7 +1013,7 @@ boot_entry() { # N FLAGS (see the menu)
 	fi
 	[ "$KIND" = self ] && ARGS="$ARGS perch.handover=${flags:-default}"
 	unpack_kernel || { out "Could not unpack the kernel (see $LOG)."; return 1; }
-	[ "$GPTNAME" = DEBIAN-ISO ] && add_installer_overlay
+	installer_additions "$flags"
 	choose_dtb "$flags"
 	_ws=$(wifi_status "$DTB_PASS"); log "wifi node status in handed-over tree: $_ws"
 	out "wifi node status in handed-over tree: $_ws"
@@ -1113,8 +1122,9 @@ gui_begin() { # the text menu and the answers leave tty1 to the graphics
 }
 
 gui_leave() { # the graphics stop (gui_stop gives the screen back); the consoles are restored
-	if [ -n "$GUI_UP" ]; then GUI_UP=""; gui_stop; fi
+	# tty1 first: what gui_stop prints about the start belongs on the screen too
 	if [ -n "$TTYS_ALL" ]; then TTYS=$TTYS_ALL; TTYS_ALL=""; fi
+	if [ -n "$GUI_UP" ]; then GUI_UP=""; gui_stop; fi
 	return 0
 }
 
@@ -1195,7 +1205,7 @@ main() {
 			"gui:t"|"gui:T") GUI_OFF=1;;  # the text menu for the rest of this boot
 		esac
 		if [ $INSTALLED = 0 ] && [ -n "$SELF_N" ]; then  # "k" is the self-test entry by another name
-			case "$CHOICE" in [kK]|[kK][dwevcusotb]*) CHOICE=$SELF_N${CHOICE#?};; esac
+			case "$CHOICE" in [kK]|[kK][dwevcusotbp]*) CHOICE=$SELF_N${CHOICE#?};; esac
 		fi
 		change_view "$CHOICE" && continue
 		case "$CHOICE" in
@@ -1214,7 +1224,7 @@ main() {
 			p|P) release_all; poweroff -f;;
 			*)
 				n=${CHOICE%%[!0-9]*}; fl=${CHOICE#"$n"}
-				case "$fl" in *[!dwevcusotb]*) n="";; esac
+				case "$fl" in *[!dwevcusotbp]*) n="";; esac
 				if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le $NENT ]; then
 					boot_entry "$n" "$fl" || { out "Boot failed; back to the menu."; save_log; }
 				else

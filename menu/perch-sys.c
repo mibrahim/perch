@@ -147,16 +147,33 @@ int ps_fb_open(struct ps_fb *fb) {
 	    ps_ioctl(fd, 0x4602 /* FBIOGET_FSCREENINFO */, &fi) < 0) { ps_close(fd); return -2; }
 	if (vi.bpp != 16 && vi.bpp != 24 && vi.bpp != 32) { ps_close(fd); return -3; }
 	uint32_t vh = vi.yres_virtual ? vi.yres_virtual : vi.yres;
-	size_t size = (size_t)fi.line_length * vh;
-	uint8_t *m = ps_mmap(size, 1, fd);
-	ps_close(fd);
-	if (!m) return -4;
-	fb->mem = m + (size_t)vi.yoffset * fi.line_length;
+	/* Real hardware (HP 11a, MediaTek DRM): pixels stored through an mmap of /dev/fb0 did not reach the
+	 * panel after the first frame. So the picture is kept in RAM and each changed band is handed to the
+	 * kernel with write(), which always ends up on the screen (and tells DRM what changed). */
+	(void)vh;
+	uint8_t *m = ps_mmap((size_t)fi.line_length * vi.yres, 0, -1);
+	if (!m) { ps_close(fd); return -4; }
+	fb->mem = m;
+	fb->fd = fd;
+	fb->off = (long)vi.yoffset * fi.line_length;
 	fb->w = vi.xres; fb->h = vi.yres; fb->bpp = vi.bpp; fb->line = fi.line_length;
 	fb->roff = vi.red.offset; fb->rlen = vi.red.length;
 	fb->goff = vi.green.offset; fb->glen = vi.green.length;
 	fb->boff = vi.blue.offset; fb->blen = vi.blue.length;
 	return 0;
+}
+
+void ps_fb_push(const struct ps_fb *fb, uint32_t y1, uint32_t y2) {
+	if (y2 >= fb->h) y2 = fb->h - 1;
+	if (y1 > y2) return;
+	const uint8_t *p = fb->mem + (size_t)y1 * fb->line;
+	size_t n = (size_t)(y2 - y1 + 1) * fb->line;
+	if (ps_lseek(fb->fd, fb->off + (long)y1 * fb->line, 0) < 0) return;
+	while (n) {
+		long w = ps_write(fb->fd, p, n);
+		if (w <= 0) return;
+		p += w; n -= (size_t)w;
+	}
 }
 
 /* ---- console ---- */

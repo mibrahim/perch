@@ -306,7 +306,7 @@ class PreseedAndCommandLine(unittest.TestCase):
         text = v0test.preseed_text("rootpw-test", "perch", "userpw-test")
         self.assertIn("d-i partman/unmount_active boolean false", text)
         self.assertIn("select biggest_free", text)
-        self.assertIn("partman-auto/disk string /dev/vda", text)
+        self.assertNotIn("d-i partman-auto/disk", text)  # that would erase the whole disk
         self.assertIn("passwd/root-password password rootpw-test", text)
         self.assertIn("passwd/username string perch", text)
         self.assertIn("debian-installer/exit/poweroff boolean true", text)

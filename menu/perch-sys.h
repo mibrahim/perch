@@ -32,11 +32,14 @@ uint8_t *ps_slurp(const char *path, size_t *len);
 
 /* ---- framebuffer (/dev/fb0) ---- */
 struct ps_fb {
-	uint8_t *mem;         /* the visible area (yoffset applied) */
+	uint8_t *mem;         /* a copy of the visible area in RAM; ps_fb_push writes it to the screen */
+	int fd;               /* /dev/fb0, kept open */
+	long off;             /* byte offset of the visible area in /dev/fb0 (yoffset applied) */
 	uint32_t w, h, bpp, line;
 	uint32_t roff, rlen, goff, glen, boff, blen;
 };
 int ps_fb_open(struct ps_fb *fb);       /* 0 on success */
+void ps_fb_push(const struct ps_fb *fb, uint32_t y1, uint32_t y2);  /* rows y1..y2 to the screen, via write() */
 
 /* ---- console: KD graphics mode, always restored ---- */
 int ps_tty_open(void);                  /* returns fd of /dev/tty1, or -1 */

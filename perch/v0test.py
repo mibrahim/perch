@@ -59,6 +59,7 @@ STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e"
                  "f": "fallback", "b2": "states"}
 DEBIAN_INSTALLER = r"^Install Debian 13"
 DEBIAN_SYSTEM = r"^Debian 13(?![\w.])"
+GTK_COLOURS = 200  # the installer's banner has more; a text console has a handful
 
 
 class StageFail(Exception):
@@ -103,8 +104,7 @@ def preseed_text(root_password, user, user_password):
         # the Perch partitions and the DEBIAN-ISO the installer boots from are never touched:
         # only the largest free space is partitioned, and the source ISO stays mounted
         "d-i partman/unmount_active boolean false",
-        "d-i partman-auto/disk string /dev/vda",
-        "d-i partman-auto/method string regular",
+        # no partman-auto/disk here: naming a disk makes the installer use the whole of it
         "d-i partman-auto/init_automatically_partition select biggest_free",
         "d-i partman-auto/choose_recipe select atomic",
         "d-i partman-partitioning/confirm_write_new_label boolean true",
@@ -250,6 +250,11 @@ def manifest_version(text):
         if line.startswith("version "):
             return line.split(None, 1)[1].strip()
     return None
+
+
+def file_sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 
 def part_sha(path, part):
@@ -540,8 +545,58 @@ def stage_usb(run):
         png = s.shot("menu-graphical")
         colours = png_colors(png)
         run.check(st, "the graphical menu is up", colours > 1000, "%d colours on screen" % colours)
+        s.q.send_key("down")
+        time.sleep(4)
+        down = s.shot("menu-after-down")
+        run.check(st, "the screen changes after Down", file_sha(down) != file_sha(png))
+        s.q.send_key("up")
+        time.sleep(4)
+        run.check(st, "Up draws the first screen again", file_sha(s.shot("menu-after-up")) == file_sha(png))
         pos = qemutest.power_off(s.con, pos)
         run.check(st, "Perch powers off from the menu", s.wait_exit(180) is not None)
+    finally:
+        s.close(kill=True)
+    # a second start: an entry chosen in the graphical menu, to see the console before kexec
+    s = Session(run, st, "stick-gui", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
+                internal=run.internal)
+    try:
+        m = wait_menu(s)
+        time.sleep(15)
+        s.q.send_key("down")  # from "Install Perch to this Chromebook" to the bundled installer
+        time.sleep(2)
+        s.q.send_key("ret")
+        k = s.con.wait_for(r"console (\w+) mode", 600, start=m.end())
+        after = s.con.buf[m.end():]
+        run.check(st, "the graphical menu's choice starts the Debian installer",
+                  bool(re.search(r"Starting: .*Debian 13", after)) and "kexec: loaded" in after)
+        run.check(st, "the console is in text mode (KD_TEXT) before kexec",
+                  k is not None and k.group(1) == "text", k.group(0) if k else "no console line")
+        run.check(st, "the menu had given the console back itself", "console was in graphics mode" not in after)
+    finally:
+        s.close(kill=True)
+    # a third start: the graphical installer, with Perch's additions in its initramfs, up to its first screen
+    s = Session(run, st, "stick-gtk", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
+                internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        view, entries, pos = menu_entries(s)
+        n, _t = find_entry(entries, DEBIAN_INSTALLER)
+        if n is None:
+            raise StageFail("no installer entry")
+        answer(s, "%se\n" % n)
+        ed = s.con.wait_for(EDIT_RE, 120, start=pos)
+        if not ed:
+            raise StageFail("the command line editor did not open")
+        answer(s, "--- quiet console=tty1\n")  # on the screen: a serial console gets the text installer
+        k = s.con.wait_for(r"console (\w+) mode", 600, start=ed.end())
+        after = s.con.buf[ed.end():]
+        run.check(st, "the graphical installer is started with Perch's additions",
+                  k is not None and "Starting: Graphical install" in after and "installer.initrd" in after)
+        colours, deadline = 0, time.time() + 900
+        while time.time() < deadline and colours < GTK_COLOURS:
+            time.sleep(20)
+            colours = png_colors(s.shot("installer-gtk"))
+        run.check(st, "the graphical installer draws its first screen", colours >= GTK_COLOURS,
+                  "%d colours on screen" % colours)
     finally:
         s.close(kill=True)
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"

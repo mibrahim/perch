@@ -193,6 +193,15 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
 		for (int32_t x = a->x1; x <= a->x2; x++, s += 4)
 			put_pixel((uint32_t)x, (uint32_t)y, s[2], s[1], s[0]);
 	}
+	if (!render_mode) {
+		static int32_t dy1 = -1, dy2 = -1;   /* rows changed in this refresh */
+		if (dy1 < 0 || a->y1 < dy1) dy1 = a->y1;
+		if (a->y2 > dy2) dy2 = a->y2;
+		if (lv_display_flush_is_last(d)) {
+			ps_fb_push(&fb, (uint32_t)(dy1 < 0 ? 0 : dy1), (uint32_t)dy2);
+			dy1 = dy2 = -1;
+		}
+	}
 	lv_display_flush_ready(d);
 }
 
@@ -910,6 +919,7 @@ long perch_main(long argc, char **argv) {
 	}
 
 	lv_init();
+	lv_tick_set_cb(ps_now_ms);  /* LVGL 9 has no LV_TICK_CUSTOM: without a clock it never redraws after the first frame */
 	int sfd = -1;
 	if (!render) {
 		sfd = ps_signals_block();
@@ -930,14 +940,16 @@ long perch_main(long argc, char **argv) {
 	if (display_setup() != 0) { restore_console(); ps_puts(2, "perch-gui: display setup failed\n"); return 1; }
 	load_assets();
 	if (!render) {
-		ps_input_set_sink(&(struct ps_input_sink){ sink_key, sink_wheel, sink_pointer }, (int)W, (int)H);
+		static const struct ps_input_sink live_sink = { sink_key, sink_wheel, sink_pointer };  /* must outlive this block */
+		ps_input_set_sink(&live_sink, (int)W, (int)H);
 		lv_indev_t *ind = lv_indev_create();
 		lv_indev_set_type(ind, LV_INDEV_TYPE_POINTER);
 		lv_indev_set_read_cb(ind, pointer_read);
 		ps_input_scan();
 		scan_next_ms = ps_now_ms() + 1000;
 	} else {
-		ps_input_set_sink(&(struct ps_input_sink){ 0, 0, 0 }, (int)W, (int)H);
+		static const struct ps_input_sink no_sink = { 0, 0, 0 };
+		ps_input_set_sink(&no_sink, (int)W, (int)H);
 	}
 
 	ui_start(page_arg, -1);

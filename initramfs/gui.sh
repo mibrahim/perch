@@ -76,8 +76,10 @@ console_check() { # called before every kexec: the console must be in text mode
 	[ -x "$(gui_bin)" ] && cc_mode=$("$(gui_bin)" --mode 2>/dev/null)
 	if [ "$cc_mode" = graphics ]; then
 		log "console: in graphics mode, restoring text mode"
+		out "  console was in graphics mode, restoring text mode"
 		"$(gui_bin)" --restore >> "$LOG" 2>&1
+		cc_mode=$("$(gui_bin)" --mode 2>/dev/null)
 	fi
-	log "console: text mode"
-	out "  console text mode"
+	log "console: ${cc_mode:-unknown} mode"
+	out "  console ${cc_mode:-unknown} mode"
 }

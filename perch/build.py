@@ -35,9 +35,11 @@ BINARIES = [
 # packages that hold the shared libraries those binaries need (their Depends are followed too)
 LIB_PACKAGES = ["libc6", "libblkid1", "liblz4-1", "libxxhash0", "libuuid1", "libzstd1", "liblzma5", "libfdt1", "libyaml-0-2", "zlib1g", "kexec-tools"]
 
-# the chromebook kernel gets the command line that was seen to boot on the HP 11a
-KERNEL_CMDLINE = {"chromebook": "console=tty1 perch.kpart=%U"}
-DEFAULT_CMDLINE = "console=ttyS0,115200n8 console=tty1 perch.kpart=%U"
+# The chromebook kernel gets the command line that was seen to boot on the HP 11a. Perch only passes the
+# machine on, so it must not switch off regulators it has no driver using (the kernel does that after about
+# 30 s, and the next kernel would find them off): regulator_ignore_unused.
+KERNEL_CMDLINE = {"chromebook": "console=tty1 perch.kpart=%U regulator_ignore_unused"}
+DEFAULT_CMDLINE = "console=ttyS0,115200n8 console=tty1 perch.kpart=%U regulator_ignore_unused"
 
 # boards under test: their unchanged tree travels in the initramfs (etc/perch/trees/stock, menu letter "o")
 TEST_TREES = {"kukui": ("mt8183-kukui-jacuzzi-kappa.dtb",)}
@@ -168,8 +170,6 @@ def di_overlay():
     ov = cpio.Initramfs(mtime=int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0"))
     for name, dst, mode in (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
                             ("perch-media", "usr/bin/perch-media", 0o755),
-                            ("partman-release", "usr/lib/partman/init.d/00perch-media", 0o755),
-                            ("partman-restore", "usr/lib/partman/finish.d/99perch-media", 0o755),
                             ("preseed.cfg", "preseed.cfg", 0o644)):
         with open(os.path.join(src, name), "rb") as f:
             ov.file(dst, f.read(), mode)

@@ -79,7 +79,9 @@ arg() { _a=""; for _w in $GUI_TEST_ARGS; do case $_w in perch.$1=*) _a=${_w#perc
 # a stand-in perch-gui: --mode prints STUB_MODE_OUT, --restore logs, otherwise STUB_MODE picks the behaviour
 STUB = r'''#!/bin/sh
 case "$1" in
-	--mode) echo "${STUB_MODE_OUT:-text}"; exit 0;;
+	--mode)  # graphics lasts until --restore, unless STUB_STUCK is set
+		if [ -z "$STUB_STUCK" ] && grep -qs restored "$STUB_LOG"; then echo text; else echo "${STUB_MODE_OUT:-text}"; fi
+		exit 0;;
 	--restore) echo restored >> "$STUB_LOG"; exit 0;;
 esac
 for a in "$@"; do out=$a; done
@@ -178,8 +180,13 @@ class GuiShellTest(unittest.TestCase):
         self.ash('console_check', env={"STUB_MODE_OUT": "text"})
         self.assertNotIn("restored", self.read_stub_log())
         out, _ = self.ash('console_check', env={"STUB_MODE_OUT": "graphics"})
-        self.assertIn("  console text mode", out)
+        self.assertEqual(out.splitlines(), ["  console was in graphics mode, restoring text mode",
+                                            "  console text mode"])
         self.assertIn("restored", self.read_stub_log())
+
+    def test_console_check_says_when_restoring_did_not_help(self):
+        out, _ = self.ash('console_check', env={"STUB_MODE_OUT": "graphics", "STUB_STUCK": "1"})
+        self.assertEqual(out.splitlines()[-1], "  console graphics mode")
 
 
 @unittest.skipUnless(built_binary() and runs_here(BIN or ""), "perch-gui cannot be built or run here")

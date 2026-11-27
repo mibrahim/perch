@@ -82,9 +82,9 @@ class InstallerOverlayTest(unittest.TestCase):
         data = gzip.decompress(build.di_overlay())
         self.assertTrue(data.startswith(b"070701"))
         for name in (b"usr/lib/debian-installer-startup.d/S34perch-media\0", b"usr/bin/perch-media\0",
-                     b"usr/lib/partman/init.d/00perch-media\0", b"usr/lib/partman/finish.d/99perch-media\0",
                      b"preseed.cfg\0", b"TRAILER!!!\0"):
             self.assertIn(name, data)
+        self.assertNotIn(b"usr/lib/partman", data)  # the partitioner stays Debian's
 
     def test_hook_adds_the_partition_to_the_media_search_only_when_the_line_is_known(self):
         hook = os.path.join(build.REPO, "initramfs", "debian-installer", "S34perch-media")
@@ -104,47 +104,6 @@ class InstallerOverlayTest(unittest.TestCase):
                 self.assertEqual("perch-media; list-devices usb-partition" in got, changed, got)
                 if not changed:
                     self.assertEqual(got, text)
-
-
-class PartitionerHooksTest(unittest.TestCase):
-    """The installer's media is unmounted while its own disk is partitioned, and mounted again."""
-
-    def run_hook(self, d, name, mounted, parts, mount_ok=True):
-        stubs = {"perch-media": "#!/bin/sh\n%s\n" % "".join("echo %s;" % p for p in parts),
-                 "logger": "#!/bin/sh\n:\n", "sleep": "#!/bin/sh\n:\n",
-                 "umount": '#!/bin/sh\necho "umount $*" >> "%s/calls"\n' % d,
-                 "mount": '#!/bin/sh\necho "mount $*" >> "%s/calls"\nexit %d\n' % (d, 0 if mount_ok else 1)}
-        for tool, text in stubs.items():
-            with open(os.path.join(d, tool), "w") as f:
-                f.write(text)
-            os.chmod(os.path.join(d, tool), 0o755)
-        with open(os.path.join(d, "mounts"), "w") as f:
-            f.write(mounted)
-        env = {"PATH": d + os.pathsep + os.environ["PATH"], "PERCH_MOUNTS": os.path.join(d, "mounts"),
-               "PERCH_MEDIA_NOTE": os.path.join(d, "note")}
-        hook = os.path.join(build.REPO, "initramfs", "debian-installer", name)
-        self.assertEqual(subprocess.run(["sh", hook], env=env).returncode, 0)
-        calls = os.path.join(d, "calls")
-        if not os.path.exists(calls):
-            return []
-        with open(calls) as f:
-            lines = f.read().splitlines()
-        os.unlink(calls)
-        return lines
-
-    def test_media_on_a_perch_partition_is_released_and_restored(self):
-        with tempfile.TemporaryDirectory() as d:
-            mounted = "/dev/vda4 /cdrom iso9660 ro 0 0\n"
-            self.assertEqual(self.run_hook(d, "partman-release", mounted, ["/dev/vda4"]), ["umount /cdrom"])
-            self.assertEqual(self.run_hook(d, "partman-restore", "", []),
-                             ["mount -t iso9660 -o ro,exec /dev/vda4 /cdrom"])
-            self.assertEqual(self.run_hook(d, "partman-restore", "", []), [], "restored once")
-
-    def test_other_media_and_no_media_are_left_alone(self):
-        with tempfile.TemporaryDirectory() as d:
-            for mounted in ("/dev/sr0 /cdrom iso9660 ro 0 0\n", ""):
-                self.assertEqual(self.run_hook(d, "partman-release", mounted, ["/dev/vda4"]), [])
-                self.assertEqual(self.run_hook(d, "partman-restore", mounted, []), [])
 
 
 class FakeConsole:

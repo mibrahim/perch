@@ -1,0 +1,178 @@
+== board: google,kappa mediatek,mt8183 
+== cmdline: cros_secure console=tty1 perch.kpart=e6575bb8-8a50-422f-a7be-fb182c64cac4 
+== uptime: 56.50 439.35
+== display
+/sys/class/backlight:
+backlight_lcd0
+
+/sys/class/drm:
+card0
+card0-DP-1
+card0-eDP-1
+version
+
+/sys/class/graphics:
+fb0
+fbcon
+/sys/class/drm/card0-DP-1/status: disconnected
+/sys/class/drm/card0-eDP-1/status: connected
+== input
+cros_ec
+cros_ec_buttons
+volume-buttons
+Elan Touchpad
+mtk-pmic-keys
+== usb
+Portable SSD
+HP True Vision HD Camera
+USB2.0 Hub
+xHCI Host Controller
+== partitions
+major minor  #blocks  name
+
+   7        0       1428 loop0
+  31        0       8192 mtdblock0
+ 179        0   61120512 mmcblk0
+ 179        1      32768 mmcblk0p1
+ 179        2      32768 mmcblk0p2
+ 179        3     524288 mmcblk0p3
+ 179        4   60526575 mmcblk0p4
+ 179       32       4096 mmcblk0boot0
+ 179       64       4096 mmcblk0boot1
+   8        0  500107608 sda
+   8        1      65536 sda1
+   8        2     131072 sda2
+   8        3     720896 sda3
+== blkid
+/dev/mmcblk0p3: LABEL="bootpart" UUID="da2a19f6-03dd-408b-898f-4567d55c3ae1" BLOCK_SIZE="4096" TYPE="ext4" PARTUUID="6aae811f-e2e5-494d-8f96-6dc4cdd11ec6"
+/dev/mmcblk0p4: LABEL="rootpart" UUID="a7c66a0c-6668-4735-acf7-be37a51cb64c" UUID_SUB="a42f2529-f819-4446-a99c-47469a98cb1b" BLOCK_SIZE="4096" TYPE="btrfs" PARTUUID="47ca27fe-b03c-bb4c-976f-8f2adb8aac6f"
+/dev/sda3: BLOCK_SIZE="2048" UUID="2026-11-21-09-50-29-00" LABEL="Debian 13.8.0 arm64 n" TYPE="iso9660" PTTYPE="dos" PARTLABEL="DEBIAN-ISO" PARTUUID="ac8cd7bb-6aff-4d4f-860b-1f8658dd0aa7"
+/dev/loop0: BLOCK_SIZE="131072" TYPE="squashfs"
+/dev/sda2: LABEL_FATBOOT="PERCH" LABEL="PERCH" UUID="5045-5243" BLOCK_SIZE="512" TYPE="vfat" PARTLABEL="PERCH" PARTUUID="b1075181-341d-46d7-9890-e41666b3c207"
+/dev/mmcblk0p1: PARTLABEL="KernelA" PARTUUID="cb629f4f-e686-434d-b5ef-d96874c9495b"
+/dev/mmcblk0p2: PARTLABEL="KernelB" PARTUUID="002ecefb-f2c5-2346-b64f-a7bb888c3df1"
+/dev/sda1: PARTLABEL="PERCH-KERN" PARTUUID="e6575bb8-8a50-422f-a7be-fb182c64cac4"
+== deferred probes
+== modules
+Module                  Size  Used by    Not tainted
+virtio_gpu             69632  0 
+virtio_dma_buf         12288  1 virtio_gpu
+virtio_input           16384  0 
+nls_utf8               12288  0 
+isofs                  32768  1 
+rtc_mt6397             12288  1 
+onboard_usb_dev        24576  0 
+mtk_pmic_keys          12288  0 
+mtk_cci_devfreq        12288  0 
+mt6577_auxadc          16384  0 
+mt6359_auxadc          24576  0 
+i2c_hid_of_goodix      12288  0 
+i2c_hid_of_elan        12288  0 
+i2c_hid_of             12288  0 
+i2c_hid                16384  3 i2c_hid_of_goodix,i2c_hid_of_elan,i2c_hid_of
+elants_i2c             24576  0 
+elan_i2c               32768  0 
+cros_ec_typec          24576  0 
+typec                  77824  1 cros_ec_typec
+at24                   24576  0 
+== iomem
+00000588-000005c3 : mt6358-rtc
+0c000000-0c03ffff : GICD
+0c100000-0c2fffff : GICR
+0c530000-0c530fff : c530000.syscon syscon@c530000
+0d410000-0d410fff : cpu-debug@d410000
+0d510000-0d510fff : cpu-debug@d510000
+0d610000-0d610fff : cpu-debug@d610000
+0d710000-0d710fff : cpu-debug@d710000
+0d810000-0d810fff : cpu-debug@d810000
+0d910000-0d910fff : cpu-debug@d910000
+0da10000-0da10fff : cpu-debug@da10000
+0db10000-0db10fff : cpu-debug@db10000
+10000000-10000fff : 10000000.syscon syscon@10000000
+10005000-10005fff : 10005000.pinctrl iocfg0
+10007000-100070ff : 10007000.watchdog watchdog@10007000
+1000c000-1000cfff : 1000c000.syscon syscon@1000c000
+1000d000-1000dfff : 1000d000.pwrap pwrap
+10205000-10205fff : 10205000.iommu iommu@10205000
+10238000-1023bfff : 10238000.mailbox mailbox@10238000
+11000080-110000ff : 11007000.i2c i2c@11007000
+11000100-1100017f : 11008000.i2c i2c@11008000
+11000280-110002ff : 11009000.i2c i2c@11009000
+11000400-1100047f : 1100f000.i2c i2c@1100f000
+11000480-110004ff : 11011000.i2c i2c@11011000
+11000500-1100057f : 11016000.i2c i2c@11016000
+11000600-1100067f : 11005000.i2c i2c@11005000
+11001000-11001fff : 11001000.auxadc auxadc@11001000
+11002000-1100201f : serial
+11003000-1100301f : serial
+11005000-11005fff : 11005000.i2c i2c@11005000
+11006000-11006fff : 11006000.pwm pwm@11006000
+11007000-11007fff : 11007000.i2c i2c@11007000
+11008000-11008fff : 11008000.i2c i2c@11008000
+11009000-11009fff : 11009000.i2c i2c@11009000
+1100a000-1100afff : 1100a000.spi spi@1100a000
+1100b000-1100bbff : 1100b000.thermal-sensor thermal-sensor@1100b000
+1100e000-1100efff : 1100e000.pwm pwm@1100e000
+1100f000-1100ffff : 1100f000.i2c i2c@1100f000
+11010000-11010fff : 11010000.spi spi@11010000
+11011000-11011fff : 11011000.i2c i2c@11011000
+11012000-11012fff : 11012000.spi spi@11012000
+11016000-11016fff : 11016000.i2c i2c@11016000
+11200000-11200fff : 11200000.usb mac
+11203e00-11203eff : 11201000.usb ippc
+11230000-11230fff : 11230000.mmc mmc@11230000
+11c50000-11c50fff : 10005000.pinctrl iocfg7
+11d20000-11d20fff : 10005000.pinctrl iocfg6
+11d30000-11d30fff : 10005000.pinctrl iocfg5
+11e50000-11e50fff : 11e50000.dsi-phy dsi-phy@11e50000
+11e70000-11e70fff : 10005000.pinctrl iocfg3
+11e80000-11e80fff : 10005000.pinctrl iocfg2
+11e90000-11e90fff : 10005000.pinctrl iocfg4
+11f10000-11f10fff : 11f10000.efuse efuse@11f10000
+11f20000-11f20fff : 10005000.pinctrl iocfg1
+11f30000-11f30fff : 10005000.pinctrl iocfg8
+11f40000-11f406ff : phy-soc:t-phy@11f40000.0 usb-phy@0
+11f40700-11f40fff : phy-soc:t-phy@11f40000.1 usb-phy@700
+11f50000-11f50fff : 11230000.mmc mmc@11230000
+14000000-14000fff : 14000000.syscon syscon@14000000
+14008000-14008fff : 14008000.ovl ovl@14008000
+14009000-14009fff : 14009000.ovl ovl@14009000
+1400a000-1400afff : 1400a000.ovl ovl@1400a000
+1400b000-1400bfff : 1400b000.rdma rdma@1400b000
+1400c000-1400cfff : 1400c000.rdma rdma@1400c000
+1400e000-1400efff : 1400e000.color color@1400e000
+1400f000-1400ffff : 1400f000.ccorr ccorr@1400f000
+14010000-14010fff : 14010000.aal aal@14010000
+14011000-14011fff : 14011000.gamma gamma@14011000
+14012000-14012fff : mediatek-drm.13.auto dither@14012000
+14014000-14014fff : 14014000.dsi dsi@14014000
+14015000-14015fff : 14015000.dpi dpi@14015000
+14016000-14016fff : 14016000.mutex mutex@14016000
+14017000-14017fff : 14017000.larb larb@14017000
+14019000-14019fff : 14019000.smi smi@14019000
+15021000-15021fff : 15021000.larb larb@15021000
+1502f000-1502ffff : 1502f000.larb larb@1502f000
+16010000-16010fff : 16010000.larb larb@16010000
+17010000-17010fff : 17010000.larb larb@17010000
+1a001000-1a001fff : 1a001000.larb larb@1a001000
+1a002000-1a002fff : 1a002000.larb larb@1a002000
+40000000-4fffffff : System RAM
+  40000000-4176ffff : Kernel code
+  41770000-4191ffff : reserved
+  41920000-41b5ffff : Kernel data
+50000000-528fffff : reserved
+52900000-545fffff : System RAM
+54700000-ffdfffff : System RAM
+  5f800000-5f817fff : reserved
+  60d4f000-60fe7fff : reserved
+  fbe00000-ffdfffff : reserved
+100000000-13fefffff : System RAM
+  13ae78000-13f5fffff : reserved
+  13f694000-13f694fff : reserved
+  13f696000-13f698fff : reserved
+  13f699000-13f699fff : reserved
+  13f69a000-13f6adfff : reserved
+  13f6ae000-13f71afff : reserved
+  13f71b000-13fefffff : reserved
+13ff00000-13fffffff : reserved
+  13ff00000-13fffffff : reserved

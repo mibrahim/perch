@@ -316,6 +316,29 @@ class MenuTest(unittest.TestCase):
         body = 'TTYS=nonexist; DEFAULT=3; read_choice 1; echo "$CHOICE_TTY $CHOICE"\n'
         self.assertEqual(self.ash(body).strip(), "timeout 3")
 
+    def test_read_choice_waits_only_for_its_own_readers(self):
+        # on a Chromebook the screen is the only console, so under the graphical menu there is no reader; the
+        # delayed log save, a background job, must not be waited for (it held a choice for 36 s)
+        body = ('TTYS=""; GUI_WANT=1; gui_start() { echo "gui 1" > "$1"; }\n'
+                'sleep 20 >/dev/null 2>&1 & late=$!\n'
+                'start=$(date +%s); read_choice ""; end=$(date +%s)\n'
+                'kill $late && echo "$CHOICE_TTY $CHOICE $((end - start < 5))"\n')
+        self.assertEqual(self.ash(body).strip(), "gui 1 1")
+
+    def test_screen_console_is_back_before_the_menu_says_what_starts(self):
+        body = ('gui_stop() { echo "stop [$TTYS]"; }; TTYS=" ttyS0 tty1"\n'
+                'gui_begin; echo "menu [$TTYS]"; GUI_UP=1; gui_leave; echo "after [$TTYS]"\n')
+        self.assertEqual(self.ash(body).splitlines(),
+                         ["menu [ ttyS0]", "stop [ ttyS0 tty1]", "after [ ttyS0 tty1]"])
+
+    def test_letter_p_starts_an_installer_unchanged(self):
+        body = ('add_installer_overlay() { echo added; }; log() { :; }\n'
+                'GPTNAME=DEBIAN-ISO; for f in "" v p vp; do echo "[$f] $(installer_additions "$f")"; done\n'
+                'GPTNAME=ROOT; echo "[other] $(installer_additions "")"\n')
+        self.assertEqual(self.ash(body).splitlines(), [
+            "[] added", "[v] added", "[p] installer: unchanged, without Perch's media search",
+            "[vp] installer: unchanged, without Perch's media search", "[other] "])
+
     # ------------------------------------------------------------ names, groups, hidden entries, model
     def test_names_of_systems_and_installers(self):
         for d, text in (("ubuntu", 'NAME="Ubuntu"\nVERSION_ID="24.04"\n'),

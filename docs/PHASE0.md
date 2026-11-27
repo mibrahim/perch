@@ -120,6 +120,7 @@ test options: the letters below and the handover self-test ("Perch itself").
 | `c` | clean shutdown before the jump: unmount, sync, release the framebuffer console |
 | `u` | `c`, and unbind the display driver |
 | `s` | `kexec_file_load` (takes no device tree) |
+| `p` | an installer in a `DEBIAN-ISO` partition starts unchanged, without Perch's media search added to its initramfs |
 | `v` | add `initcall_debug ignore_loglevel` to the started kernel's command line (before a `---`), and `console=tty1` if the entry names no console, as the installer's does not |
 | `e` | edit the command line first |
 
