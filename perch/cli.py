@@ -1,0 +1,122 @@
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+"""Command line: perch build | test | write | install."""
+
+import argparse
+import os
+import sys
+
+from . import build as build_mod
+from . import image, kernel
+
+
+def flavours(choice, board):
+    if choice == "all":
+        return list(kernel.FLAVOURS)
+    return [choice or build_mod.default_kernel(board)]
+
+
+def cmd_build(a):
+    for f in flavours(a.kernel, a.board):
+        try:
+            build_mod.build(board=a.board, flavour=f, out_dir=a.out, kernel_compression=a.kernel_compression,
+                            refresh=a.refresh, cmdline_extra=a.cmdline, allow_large=a.allow_large_kernel,
+                            iso=a.iso and os.path.abspath(a.iso), dtb_variant=a.dtb)
+        except build_mod.KernelTooLarge as e:
+            if a.kernel != "all":
+                raise
+            build_mod.log("skipped %s: %s" % (f, e))
+
+
+def cmd_test(a):
+    from . import qemutest
+    chosen = flavours(a.kernel, a.board)
+    if a.iso_image:
+        sys.exit(qemutest.run_iso_image(os.path.abspath(a.iso_image), entry=a.entry, minutes=a.minutes,
+                                        every=a.every, suffix=a.suffix))
+    if a.iso:
+        if len(chosen) > 1:
+            raise SystemExit("--iso needs one kernel, not all")
+        sys.exit(qemutest.run_iso(chosen[0], os.path.abspath(a.iso), entry=a.entry, minutes=a.minutes,
+                                  every=a.every))
+    if a.interactive and len(chosen) > 1:
+        raise SystemExit("--interactive needs one kernel, not all")
+    rc = 0
+    for f in chosen:
+        rc |= qemutest.run(board=a.board, flavour=f, tag=a.tag, interactive=a.interactive, timeout=a.timeout,
+                           rebuild_target=a.rebuild_target, only=a.scenario)
+    sys.exit(rc)
+
+
+def cmd_write(a):
+    from . import write
+    if not a.image and not a.kernel:
+        raise SystemExit("say which image: --kernel %s, or --image FILE" % "|".join(kernel.FLAVOURS))
+    write.write_image(a.device, a.image or os.path.join(build_mod.REPO, "out",
+                      image.image_name(a.kernel, "img")), yes=a.yes)
+
+
+def main(argv=None):
+    # Debian keeps cgpt and mkfs.* in sbin directories, which a normal user's PATH may lack
+    os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + "/usr/sbin" + os.pathsep + "/sbin"
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["install"]:
+        from . import install
+        sys.exit(install.main(argv[1:]))
+
+    p = argparse.ArgumentParser(prog="perch", description="Perch: ARM Chromebook Linux loader",
+                                epilog="'perch install --help' describes installing on the Chromebook itself.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    b = sub.add_parser("build", help="build the image in out/ (Debian userland, chosen kernel)")
+    b.add_argument("--board", default="kukui")
+    b.add_argument("--kernel", choices=list(kernel.FLAVOURS) + ["all"], default=None,
+                   help="chromebook (default for kukui), Debian stable or backports, or all")
+    b.add_argument("--allow-large-kernel", action="store_true",
+                   help="build even if the kernel exceeds the board firmware's limit (QEMU tests)")
+    b.add_argument("--out", default=None, help="output directory (default: out/)")
+    b.add_argument("--kernel-compression", choices=["lz4", "lzma", "none"], default="lz4",
+                   help="kernel compression inside the FIT (default lz4; lzma is smaller)")
+    b.add_argument("--cmdline", default="", help="extra kernel command line arguments")
+    b.add_argument("--refresh", action="store_true", help="download the package indexes again")
+    b.add_argument("--dtb", default=None, choices=["stock", "minimal"],
+                   help="device tree for Perch's own kernel: the kernel's unchanged one (stock), or with "
+                        "unneeded hardware switched off (minimal, initramfs/dtb/<board>-minimal.conf). "
+                        "Default: minimal for the board's default kernel, else stock. The standard "
+                        "image has no suffix; the other one is named ...-stockdtb or ...-minimal")
+    b.add_argument("--iso", help="also put this installer ISO on the image, as partition 3 "
+                                 "(the image gets the ISO's first name part, e.g. ...-debian.img)")
+    b.set_defaults(func=cmd_build)
+
+    t = sub.add_parser("test", help="boot the built image's kernel and initramfs in QEMU")
+    t.add_argument("--board", default="kukui")
+    t.add_argument("--kernel", choices=list(kernel.FLAVOURS) + ["all"], default=None,
+                   help="which built image to test (default: the board's default kernel)")
+    t.add_argument("--scenario", action="append", help="run only this scenario (may be repeated)")
+    t.add_argument("--tag", help="test the image with this name tag instead of the standard one: stockdtb "
+                                 "(the unchanged device tree, where minimal is the standard), minimal, or "
+                                 "an ISO's name part such as debian")
+    t.add_argument("--interactive", action="store_true", help="attach the serial console to this terminal")
+    t.add_argument("--timeout", type=int, default=900, help="seconds to wait for the menu")
+    t.add_argument("--rebuild-target", action="store_true", help="rebuild the fake target disk")
+    t.add_argument("--iso", help="instead of the scenarios: boot an installer ISO through Perch")
+    t.add_argument("--iso-image", help="boot an image built with --iso as a single USB disk")
+    t.add_argument("--entry", default=r"Try or Install|^Graphical install  \[", help="--iso: regex for the menu entry to start")
+    t.add_argument("--minutes", type=int, default=60, help="--iso: how long to watch it boot")
+    t.add_argument("--suffix", default="", help="--iso-image: handover letters for the entry, e.g. c or s")
+    t.add_argument("--every", type=int, default=60, help="--iso: seconds between screenshots")
+    t.set_defaults(func=cmd_test)
+
+    w = sub.add_parser("write", help="write an image to a USB stick or SD card (needs write access to it)")
+    w.add_argument("device", help="whole-disk device, e.g. /dev/sdX")
+    w.add_argument("--kernel", choices=list(kernel.FLAVOURS), default=None)
+    w.add_argument("--image", default=None)
+    w.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    w.set_defaults(func=cmd_write)
+
+    a = p.parse_args(argv)
+    a.func(a)
+
+
+if __name__ == "__main__":
+    main()

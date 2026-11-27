@@ -1,0 +1,13 @@
+build/
+out/
+cache/
+__pycache__/
+*.pyc
+*.tmp
+# built images and parts are never committed
+*.img
+*.img.xz
+*.kpart
+*.cpio*
+*.itb
+*.deb

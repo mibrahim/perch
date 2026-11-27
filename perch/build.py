@@ -1,0 +1,413 @@
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+"""perch build: assemble the Perch USB image from Debian arm64 packages, without root."""
+
+import fnmatch
+import glob
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+import uuid
+
+from . import cpio, debs, dtbpatch, elf, fdt, image, kernel, kmod
+from .debs import log
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKIP_DEPS = {"debconf", "debconf-2.0", "cdebconf", "dpkg", "perl-base", "init-system-helpers"}
+
+# (package, path inside the package, path in the initramfs)
+BINARIES = [
+    ("busybox-static", "usr/bin/busybox", "bin/busybox"),
+    ("kexec-tools", "usr/sbin/kexec", "sbin/kexec"),
+    ("util-linux", "usr/sbin/blkid", "sbin/blkid"),
+    ("lz4", "usr/bin/lz4", "bin/lz4"),
+    ("zstd", "usr/bin/zstd", "bin/zstd"),   # kernels wrapped as zstd EFI zboot images (Ubuntu)
+    ("cgpt", "usr/bin/cgpt", "bin/cgpt"),
+    ("device-tree-compiler", "usr/bin/fdtget", "bin/fdtget"),  # device tree choice and merging
+    ("device-tree-compiler", "usr/bin/fdtput", "bin/fdtput"),
+    ("device-tree-compiler", "usr/bin/dtc", "bin/dtc"),  # "keep Perch" / "remove Perch" on an installed system
+]
+# packages that hold the shared libraries those binaries need (their Depends are followed too)
+LIB_PACKAGES = ["libc6", "libblkid1", "liblz4-1", "libxxhash0", "libuuid1", "libzstd1", "liblzma5", "libfdt1", "libyaml-0-2", "zlib1g", "kexec-tools"]
+
+# the chromebook kernel gets the command line that was seen to boot on the HP 11a
+KERNEL_CMDLINE = {"chromebook": "console=tty1 perch.kpart=%U"}
+DEFAULT_CMDLINE = "console=ttyS0,115200n8 console=tty1 perch.kpart=%U"
+
+# boards under test: their unchanged tree travels in the initramfs (etc/perch/trees/stock, menu letter "o")
+TEST_TREES = {"kukui": ("mt8183-kukui-jacuzzi-kappa.dtb",)}
+
+KERN_MIB = 64     # kernel partition size
+STATE_MIB = 32    # FAT state partition (logs, settings)
+
+
+def parse_conf(path):
+    out = {"dtb": [], "exclude": [], "add": [], "kernel": [], "max-kernel-mib": []}
+    with open(path) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            key, _, val = line.partition(" ")
+            if key not in out:
+                raise SystemExit("%s: unknown directive %r" % (path, key))
+            out[key].append(val.strip())
+    return out
+
+
+def _resolve_in_root(root, rel):
+    """Follow symlinks of rel inside an unpacked package tree; return a real file path or None."""
+    p = rel.lstrip("/")
+    for _ in range(20):
+        full = os.path.join(root, p)
+        if os.path.islink(full):
+            t = os.readlink(full)
+            p = t.lstrip("/") if t.startswith("/") else os.path.normpath(os.path.join(os.path.dirname(p), t))
+            continue
+        return full if os.path.isfile(full) else None
+    return None
+
+
+def find_lib(roots, soname):
+    for root in roots:
+        for d in ("usr/lib/aarch64-linux-gnu", "lib/aarch64-linux-gnu", "usr/lib", "lib"):
+            f = _resolve_in_root(root, d + "/" + soname)
+            if f:
+                return f
+    return None
+
+
+def board_conf(board):
+    path = os.path.join(REPO, "initramfs", "modules", board + ".conf")
+    if not os.path.exists(path):
+        raise SystemExit("unknown board %r (no %s)" % (board, path))
+    return parse_conf(path)
+
+
+def default_kernel(board):
+    return (board_conf(board)["kernel"] or ["stable"])[0]
+
+
+def standard_dtb(board, flavour):
+    """The device tree variant a build gets when none is named: "minimal" for the board's default
+    kernel when the board has a minimal tree (initramfs/dtb/<board>-minimal.conf), else "stock"."""
+    minimal = os.path.join(REPO, "initramfs", "dtb", board + "-minimal.conf")
+    return "minimal" if flavour == default_kernel(board) and os.path.exists(minimal) else "stock"
+
+
+def dtb_tag(variant, standard):
+    """Image name part for a device tree variant; None for the standard one. The unchanged tree is
+    "stockdtb" where minimal is the standard; a minimal tree that is not the standard is "minimal"."""
+    if variant == standard:
+        return None
+    return "stockdtb" if variant == "stock" else variant
+
+
+def image_tag(iso_tag, variant, standard):
+    """Name tag of an image from its ISO name part and device tree part; None for the plain name."""
+    return "-".join(p for p in (iso_tag, dtb_tag(variant, standard)) if p) or None
+
+
+def find_dtb(dtbdir, name):
+    """A device tree of this name in a kernel's dtb directory: flat (the chromebook kernel) or in a
+    vendor folder (Debian's mediatek/...). None when there is none."""
+    for p in [os.path.join(dtbdir, name)] + sorted(glob.glob(os.path.join(dtbdir, "*", name))):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def kernel_too_large(conf, size):
+    """The board's limit for the unpacked kernel in MiB when size exceeds it, else None."""
+    for v in conf["max-kernel-mib"]:
+        if size > int(v) << 20:
+            return int(v)
+    return None
+
+
+class KernelTooLarge(SystemExit):
+    pass
+
+
+def check_host_tools(kernel_compression):
+    tools = ["mkimage", "vbutil_kernel", "cgpt", "mkfs.vfat"]
+    missing = image.missing_host_tools(tools)
+    if kernel_compression == "lz4" and not shutil.which("lz4"):
+        missing.append(("lz4", "lz4"))
+    for k in ("kernel.keyblock", "kernel_data_key.vbprivk", "kernel_subkey.vbpubk"):
+        if not os.path.exists(os.path.join(image.DEVKEYS, k)):
+            missing.append((os.path.join(image.DEVKEYS, k), "vboot-kernel-utils"))
+    if missing:
+        pk = sorted({p for _t, p in missing})
+        raise SystemExit("missing host tools: %s\ninstall them with:\n  sudo apt install %s" %
+                         (", ".join(t for t, _p in missing), " ".join(pk)))
+
+
+def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", refresh=False,
+          cmdline_extra="", allow_large=False, iso=None, dtb_variant=None):
+    t0 = time.time()
+    flavour = flavour or default_kernel(board)
+    standard = standard_dtb(board, flavour)
+    dtb_variant = dtb_variant or standard
+    check_host_tools(kernel_compression)
+    iso_tag = None
+    if iso:
+        iso_bytes = image.check_iso(iso)
+        # "debian-13.8.0-arm64-netinst.iso" gives images named ...-debian
+        iso_tag = re.match(r"[a-z0-9]*", os.path.basename(iso).lower()).group(0) or "iso"
+    if dtb_variant != "stock":
+        rules_file = os.path.join(REPO, "initramfs", "dtb", "%s-%s.conf" % (board, dtb_variant))
+        if not os.path.exists(rules_file):
+            raise SystemExit("no device tree variant %r for %s (no %s)" % (dtb_variant, board, rules_file))
+        if not shutil.which("fdtput"):
+            raise SystemExit("--dtb %s needs fdtput: sudo apt install device-tree-compiler" % dtb_variant)
+    tag = image_tag(iso_tag, dtb_variant, standard)
+    cache = os.path.join(REPO, "cache")
+    work = os.path.join(REPO, "build", "%s-%s" % (board, flavour))
+    pkgs = os.path.join(REPO, "build", "pkgs")
+    out_dir = out_dir or os.path.join(REPO, "out")
+    for d in (work, pkgs, out_dir):
+        os.makedirs(d, exist_ok=True)
+
+    arc = debs.Archive(cache, refresh=refresh)
+    manifest = {}
+
+    def record_to(target):
+        """A record(archive, name) callback that notes each package in target."""
+        def rec(archive, name):
+            st = archive.get(name)
+            target[st["Package"]] = {"version": st["Version"],
+                                     "source": st.get("Source", st["Package"]).split(" ")[0],
+                                     "suite": st["_suite"]}
+        return rec
+
+    record = record_to(manifest)
+
+    def unpack(name):
+        record(arc, name)
+        return debs.unpacked(arc, name, pkgs)
+
+    # ---- kernel
+    kern = kernel.fetch(flavour, cache, pkgs, refresh=refresh, record=record)
+    kver, moddir, dtbdir, kimage = kern.version, kern.moddir, kern.dtbdir, kern.image
+    log("kernel %s (%s, %s)" % (kver, kern.package_version, flavour))
+    if kern.config_value("KEXEC") != "y":
+        raise SystemExit("kernel %s has no CONFIG_KEXEC; Perch cannot start other systems with it" % kver)
+
+    # ---- board config, DTBs, modules
+    conf = board_conf(board)
+    limit = kernel_too_large(conf, os.path.getsize(kimage))
+    if limit:
+        text = ("kernel %s is %.1f MiB unpacked; the %s firmware refused kernels above about %d MiB "
+                "(seen on the HP 11a: it only beeps)" % (kver, os.path.getsize(kimage) / 1048576, board, limit))
+        if not allow_large:
+            raise KernelTooLarge(text + ".\nUse --kernel %s, or --allow-large-kernel to build it anyway "
+                                 "(for QEMU tests)." % default_kernel(board))
+        log("WARNING: " + text)
+    common = parse_conf(os.path.join(REPO, "initramfs", "modules", "common.conf"))
+    dtbs = []
+    for g in conf["dtb"]:
+        # Debian sorts device trees into vendor folders, the chromebook kernel keeps them flat
+        dtbs += (sorted(glob.glob(os.path.join(dtbdir, g)))
+                 or sorted(glob.glob(os.path.join(dtbdir, os.path.basename(g)))))
+    if not dtbs:
+        raise SystemExit("no device trees match %s in %s" % (conf["dtb"], dtbdir))
+    log("%d device trees" % len(dtbs))
+
+    stock_dtbs = list(dtbs)
+    disabled = {}
+    if dtb_variant != "stock":
+        rules = dtbpatch.parse_rules(rules_file)
+        vdir = os.path.join(work, "dtb-" + dtb_variant)
+        shutil.rmtree(vdir, ignore_errors=True)
+        os.makedirs(vdir)
+        for i, d in enumerate(dtbs):
+            with open(d, "rb") as f:
+                if not dtbpatch.applies_to(f.read(), rules):
+                    continue
+            dtbs[i] = os.path.join(vdir, os.path.basename(d))
+            disabled[os.path.basename(d)] = dtbpatch.disable_nodes(d, dtbs[i], rules)
+        if not disabled:
+            raise SystemExit("no device tree of this build is for %s" % ", ".join(rules["board"]))
+        for name, paths in sorted(disabled.items()):
+            log("%s device tree %s: %d nodes disabled" % (dtb_variant, name, len(paths)))
+
+    mi = kmod.ModuleIndex(moddir, os.path.join(REPO, "build", "modinfo-%s.json" % kver), kern.builtin)
+    from_dtb = {}
+    for d in dtbs:
+        with open(d, "rb") as f:
+            for m, comps in mi.for_dtb(f.read()).items():
+                from_dtb.setdefault(m, set()).update(comps)
+    excluded = sorted(m for m in from_dtb if any(fnmatch.fnmatchcase(m, x) for x in conf["exclude"]))
+    missing = [m for m in conf["add"] + common["add"]
+               if mi.resolve(m) is None and m not in mi.builtin]
+    if missing:
+        log("not in this kernel (neither built in nor a module): " + ", ".join(missing))
+    wanted = sorted(set(from_dtb) - set(excluded)) + [m for m in conf["add"] + common["add"]
+                                                      if m not in missing]
+    order = mi.load_order(wanted)
+    log("modules: %d from device trees (%d excluded), %d with dependencies" %
+        (len(from_dtb), len(excluded), len(order)))
+
+    # ---- initramfs tree
+    ir = cpio.Initramfs(mtime=int(os.environ.get("SOURCE_DATE_EPOCH", "0")))
+    for d in ("dev", "proc", "sys", "run", "tmp", "mnt", "state", "bin", "sbin", "usr/bin", "usr/sbin", "etc"):
+        ir.mkdir(d)
+    ir.chardev("dev/console", 5, 1)
+    ir.symlink("lib64", "lib")
+    ir.symlink("bin/sh", "busybox")
+    with open(os.path.join(REPO, "initramfs", "init"), "rb") as f:
+        ir.file("init", f.read(), 0o755)
+    for name in ("grub.awk", "dtb.sh"):
+        with open(os.path.join(REPO, "initramfs", name), "rb") as f:
+            ir.file("lib/perch/" + name, f.read())
+    from . import __version__
+    label = board if dtb_variant == "stock" else "%s, %s device tree" % (board, dtb_variant)
+    ir.file("etc/perch-release", ("%s (%s)\n" % (__version__, label)).encode())
+
+    # other device trees Perch can hand to the next kernel (menu letters "o" and "t"): the unchanged
+    # trees of the test boards, and Debian stable's tree of every device tree of this build
+    for d in stock_dtbs:
+        if os.path.basename(d) in TEST_TREES.get(board, ()):
+            with open(d, "rb") as f:
+                ir.file("etc/perch/trees/stock/" + os.path.basename(d), f.read())
+    debian_pkgs = {}
+    if flavour == "stable":
+        deb_dtbdir = kern.dtbdir
+    else:
+        # kept apart from the manifest: these packages may share names with the main kernel's
+        deb_dtbdir = kernel.fetch("stable", cache, pkgs, refresh=refresh,
+                                  record=record_to(debian_pkgs)).dtbdir
+    bundled, lacking = [], []
+    for name in sorted({os.path.basename(d) for d in dtbs}):
+        src = find_dtb(deb_dtbdir, name)
+        if not src:
+            lacking.append(name)
+            continue
+        with open(src, "rb") as f:
+            ir.file("etc/perch/trees/debian/" + name, f.read())
+        bundled.append(name)
+    log("Debian stable device trees bundled: %d of %d" % (len(bundled), len(bundled) + len(lacking)))
+    if lacking:
+        log("Debian stable has no device tree for: " + ", ".join(lacking))
+
+    dmap = []
+    for d in dtbs:
+        with open(d, "rb") as f:
+            comp = fdt.root_compatible(f.read())
+        if comp:
+            dmap.append("%s %s" % (comp[0], os.path.basename(d)))
+    ir.file("etc/perch/dtb-map", ("\n".join(dmap) + "\n").encode())
+    ir.file("etc/perch/empty.cpio", cpio.Initramfs().to_cpio())
+
+    for m in order:
+        ir.file("lib/modules/%s/%s.ko" % (kver, m), mi.decompressed(m))
+    ir.file("lib/modules/%s/perch.order" % kver, ("\n".join(order) + "\n").encode())
+
+    lib_roots = [unpack(n) for n in arc.closure(LIB_PACKAGES, skip=SKIP_DEPS)]
+    todo = []
+    for pkg, src, dst in BINARIES:
+        root = unpack(pkg)
+        real = _resolve_in_root(root, src)
+        if not real:
+            raise SystemExit("%s not found in %s" % (src, pkg))
+        with open(real, "rb") as f:
+            data = f.read()
+        ir.file(dst, data, 0o755)
+        todo += elf.needed(data)
+    done = set()
+    while todo:
+        so = todo.pop()
+        if so in done:
+            continue
+        done.add(so)
+        f = find_lib(lib_roots, so)
+        if not f:
+            raise SystemExit("shared library %s not found in %s" % (so, LIB_PACKAGES))
+        with open(f, "rb") as fh:
+            data = fh.read()
+        if so.startswith("ld-linux"):
+            ir.file("lib/" + so, data, 0o755)
+        else:
+            ir.file("lib/aarch64-linux-gnu/" + so, data, 0o755)
+        todo += elf.needed(data)
+    log("binaries: %s; libraries: %s" % (", ".join(b[2] for b in BINARIES), ", ".join(sorted(done))))
+
+    raw = ir.to_cpio()
+    initrd = os.path.join(work, "initramfs.cpio.xz")
+    with open(initrd, "wb") as f:
+        f.write(cpio.xz_for_kernel(raw))
+    log("initramfs: %.1f MB raw, %.1f MB xz" % (len(raw) / 1e6, os.path.getsize(initrd) / 1e6))
+    shutil.copy(kimage, os.path.join(work, "Image"))
+
+    # ---- FIT and kpart
+    kfile, kcomp = image.compress_kernel(os.path.join(work, "Image"), kernel_compression, work)
+    its = os.path.join(work, "perch.its")
+    image.write_its(its, kfile, kcomp, initrd, [(os.path.basename(d), d) for d in dtbs],
+                    "Perch %s (%s) kernel %s" % (__version__, board, kver))
+    itb = image.make_fit(its, os.path.join(work, "perch.itb"))
+    kpart = os.path.join(out_dir, image.image_name(flavour, "kpart", tag))
+    cmdline = KERNEL_CMDLINE.get(flavour, DEFAULT_CMDLINE) + (" " + cmdline_extra if cmdline_extra else "")
+    image.make_kpart(itb, cmdline, kpart, work)
+    ok, text = image.verify_kpart(kpart)
+    if not ok:
+        raise SystemExit("vbutil_kernel --verify failed:\n" + text)
+    log("kpart %.1f MB (kernel %s %.1f MB, initramfs %.1f MB), vbutil_kernel --verify OK" % (
+        os.path.getsize(kpart) / 1e6, kcomp, os.path.getsize(kfile) / 1e6, os.path.getsize(initrd) / 1e6))
+    if os.path.getsize(kpart) > KERN_MIB << 20:
+        raise SystemExit("kpart larger than the %d MiB kernel partition" % KERN_MIB)
+
+    # ---- state partition (FAT) and GPT image
+    state = os.path.join(work, "state.img")
+    if os.path.exists(state):
+        os.unlink(state)
+    subprocess.run(["mkfs.vfat", "-n", "PERCHSTATE", "-C", state, str(STATE_MIB * 1024)],
+                   check=True, stdout=subprocess.DEVNULL)
+    img = os.path.join(out_dir, image.image_name(flavour, "img", tag))
+    s0 = 2048
+    kern_s, state_s = KERN_MIB * 2048, STATE_MIB * 2048
+    parts = [
+        {"name": "PERCH-KERN", "type": image.CROS_KERNEL_GUID, "guid": str(uuid.uuid4()), "start": s0,
+         "size": kern_s, "attrs": image.cros_attrs(15, 0, True), "data": kpart},
+        {"name": "PERCH-STATE", "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
+         "start": s0 + kern_s, "size": state_s, "data": state},
+    ]
+    end = s0 + kern_s + state_s
+    if iso:
+        # a third partition holding the ISO as it is: Perch and the installer mount it from there
+        iso_s = (iso_bytes + (1 << 20) - 1) // (1 << 20) * 2048
+        parts.append({"name": "PERCH-ISO", "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
+                      "start": end, "size": iso_s, "data": iso})
+        end += iso_s
+        log("partition 3: %s (%.0f MiB)" % (os.path.basename(iso), iso_bytes / 1048576))
+    size = (end + 2048) * 512
+    image.write_gpt_image(img, parts, size)
+    show = subprocess.run(["cgpt", "show", img], capture_output=True, text=True)
+    if show.returncode != 0:
+        raise SystemExit("cgpt does not accept the image:\n" + show.stderr)
+
+    info = {
+        "board": board, "flavour": flavour, "kernel": kver, "kernel_image": kimage,
+        "kernel_origin": kern.origin, "dtb_paths": dtbs, "dtb_variant": dtb_variant,
+        "dtb_disabled": disabled,
+        "moddir": moddir, "builtin": kern.builtin,
+        "kexec_config": {n: kern.config_value(n) for n in ("KEXEC", "KEXEC_FILE")},
+        "fit_bytes": os.path.getsize(itb), "kernel_compression": kcomp, "cmdline": cmdline,
+        "image": img, "image_bytes": size, "kpart_bytes": os.path.getsize(kpart),
+        "kernel_bytes": os.path.getsize(kfile), "kernel_raw_bytes": os.path.getsize(kimage),
+        "initramfs_bytes": os.path.getsize(initrd), "initramfs_raw_bytes": len(raw),
+        "dtbs": [os.path.basename(d) for d in dtbs], "modules": order, "modules_excluded": excluded,
+        "kern_partuuid": parts[0]["guid"], "packages": manifest,
+        "standard_dtb": standard, "bundled_debian_dtbs": bundled, "debian_dtb_packages": debian_pkgs,
+    }
+    if iso:
+        info["iso"] = {"file": os.path.basename(iso), "bytes": iso_bytes, "sha256": debs.sha256_file(iso)}
+    with open(os.path.join(out_dir, image.image_name(flavour, "json", tag)), "w") as f:
+        json.dump(info, f, indent=1)
+    log("wrote %s (%d MiB) in %.0f s" % (img, size >> 20, time.time() - t0))
+    print(show.stdout)
+    return info

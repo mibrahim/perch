@@ -1,0 +1,1145 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Perch phase-0 init: load this board's modules, find bootable Linux systems and installer media on
+# every disk, show a numbered text menu on the console(s), and start the chosen one with kexec.
+# Target systems are mounted read-only (no journal replay) and never written to.
+# Perch itself writes only to its own USB state partition or, when installed in a kernel partition of
+# an internal disk, to that partition's last 2 MiB (logs) and to its own GPT boot flags (on request).
+# Kernel command line options:
+#   perch.kpart=%U      PARTUUID of Perch's own kernel partition (depthcharge fills in %U);
+#                       used to find the state partition, or to see that Perch is installed
+#   perch.timeout=N     boot perch.default after N seconds without input (default: wait)
+#   perch.default=N     entry booted on timeout (default 1)
+#   perch.wait=N        seconds to wait for disks to appear (default 10)
+#   perch.debug         trace this script (set -x) into the log
+#   perch.shell         open a shell before scanning
+#   perch.handover=X    set by Perch itself when it starts another copy of itself (self-test)
+
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export LD_LIBRARY_PATH=/lib/aarch64-linux-gnu
+umask 022
+
+early_setup() {
+	/bin/busybox mkdir -p /proc /sys /dev /run /tmp /mnt /state /bin /sbin /usr/bin /usr/sbin
+	/bin/busybox mount -t proc proc /proc
+	/bin/busybox mount -t sysfs sysfs /sys
+	/bin/busybox mount -t devtmpfs devtmpfs /dev
+	/bin/busybox mount -t tmpfs -o mode=0755 tmpfs /run
+	/bin/busybox --install -s
+	mkdir -p /dev/pts /run/perch/e
+	mount -t devpts devpts /dev/pts
+	mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null  # list of deferred probes for the log
+}
+[ -n "$PERCH_SOURCE_ONLY" ] || early_setup
+. "${PERCH_LIB:-/lib/perch}/dtb.sh"  # board_compats, dtb_rank, merge_firmware_dtb
+
+RUN=${PERCH_RUN:-/run/perch}
+LOG=$RUN/perch.log
+VERSION=$(cat /etc/perch-release 2>/dev/null)
+KVER=$(uname -r)
+CMDLINE=$(cat /proc/cmdline)
+
+uptime_s() { cut -d' ' -f1 /proc/uptime; }
+log() { echo "[$(uptime_s)] $*" >> "$LOG"; }
+
+arg() { # value of perch.<name>=..., or $2
+	for w in $CMDLINE; do
+		case "$w" in "perch.$1="*) echo "${w#*=}"; return;; "perch.$1") echo 1; return;; esac
+	done
+	echo "$2"
+}
+
+TIMEOUT=$(arg timeout "")
+DEFAULT=$(arg default 1)
+WAIT=$(arg wait 10)
+OWN_KPART=$(arg kpart "" | tr 'A-F' 'a-f')
+case "$OWN_KPART" in *%U*) OWN_KPART="";; esac
+HANDOVER=$(arg handover "")
+VIEW=0       # what the menu shows: 0 main, a submenu's number, or "test"
+SELF_N=""    # number of the "Perch itself" entry
+[ -n "$(arg debug "")" ] && { exec 2>>"$LOG"; set -x; }
+
+log "Perch $VERSION, kernel $KVER"
+log "cmdline: $CMDLINE"
+
+# ------------------------------------------------------------------ consoles
+# Write to every active console (serial and screen); read from all of them.
+TTYS=""
+for t in $(cat /sys/class/tty/console/active 2>/dev/null); do
+	[ -c "/dev/$t" ] && TTYS="$TTYS $t"
+done
+[ -n "$TTYS" ] || TTYS=" console"
+
+add_tty1() {
+	case " $TTYS " in *" tty1 "*) return;; esac
+	[ -e /dev/fb0 ] && [ -c /dev/tty1 ] && TTYS="$TTYS tty1" && log "framebuffer present, adding tty1"
+}
+
+out() { for t in $TTYS; do printf '%s\n' "$*" > "/dev/$t" 2>/dev/null; done; }
+outn() { for t in $TTYS; do printf '%s' "$*" > "/dev/$t" 2>/dev/null; done; }
+
+# reads one line from whichever console answers first; sets CHOICE and CHOICE_TTY
+read_choice() { # $1 = timeout seconds or empty
+	rm -f $RUN/choice
+	mkfifo $RUN/choice
+	# held open for reading and writing: no open() can block here, so no signal can interrupt one
+	exec 3<>$RUN/choice
+	pids=""
+	for t in $TTYS; do
+		# a console that cannot be read stays silent; lines with control bytes (serial noise) are dropped
+		( while read -r line; do
+			case "$line" in *[![:print:]]*) continue;; esac
+			echo "$t $line" > $RUN/choice; break
+		done < "/dev/$t" ) 2>/dev/null &
+		pids="$pids $!"
+	done
+	if [ -n "$1" ]; then
+		( sleep "$1"; echo "timeout $DEFAULT" > $RUN/choice ) &
+		pids="$pids $!"
+	fi
+	CHOICE_TTY=""; CHOICE=""
+	# a background job ending (the delayed log save) interrupts read: just read again
+	until read -r CHOICE_TTY CHOICE <&3; do :; done 2>/dev/null
+	kill $pids 2>/dev/null
+	wait $pids 2>/dev/null  # only these: the delayed log save must keep running
+	exec 3<&-
+	CHOICE_TTY=${CHOICE_TTY:-console}
+}
+
+# ------------------------------------------------------------------ state partition (log)
+STATE_DEV=""
+OWN_DISK=""
+OWN_PART=""
+INSTALLED=0        # 1: booted from a kernel partition of a disk that has no Perch state partition
+OWN_NUM=""         # our partition number (installed mode)
+OWN_PRIO=""        # our boot priority when Perch started
+LOG_SECTORS=4096   # installed mode: logs go to the last 2 MiB of Perch's own kernel partition
+LOG_START=""       # first sector of that area, relative to the partition
+
+state_open() { # mount the state partition to write to it; pair with state_close
+	[ -n "$STATE_DEV" ] || return 1
+	i=0
+	while ! mkdir $RUN/state.lock 2>/dev/null; do  # one writer at a time
+		i=$((i + 1)); [ $i -ge 100 ] && return 1; usleep 100000
+	done
+	mount -t vfat -o rw,noatime "/dev/$STATE_DEV" /state 2>>"$LOG" && return 0
+	rmdir $RUN/state.lock
+	return 1
+}
+
+state_unmount() { # until nothing of it is mounted any more
+	i=0
+	while is_mounted /state; do
+		umount /state 2>>"$LOG" && continue
+		i=$((i + 1)); [ $i -ge 50 ] && return 1; usleep 100000
+	done
+}
+
+state_close() { sync; state_unmount; rmdir $RUN/state.lock 2>/dev/null; }
+
+find_own_disk() { # the disk holding the kernel partition Perch was booted from
+	[ -n "$OWN_KPART" ] || return 1
+	[ -n "$OWN_DISK" ] && return 0
+	for s in /sys/class/block/*; do
+		[ -e "$s/partition" ] || continue
+		p=${s##*/}
+		if [ "$(partuuid "$p")" = "$OWN_KPART" ]; then
+			OWN_PART=$p
+			OWN_DISK=$(basename "$(readlink -f "$s/..")")
+		fi
+	done
+	[ -n "$OWN_DISK" ]
+}
+
+find_state() {
+	[ -n "$OWN_KPART" ] || return
+	find_own_disk || { log "own kernel partition $OWN_KPART not found"; return; }
+	for u in /sys/class/block/$OWN_DISK/*/uevent; do
+		grep -q '^PARTNAME=PERCH-STATE$' "$u" && STATE_DEV=$(basename "$(dirname "$u")")
+	done
+	if [ -z "$STATE_DEV" ]; then
+		find_installed
+	elif state_open; then
+		mkdir -p /state/perch/logs
+		n=$(cat /state/perch/bootcount 2>/dev/null)
+		BOOTNO=$(( ${n:-0} + 1 ))
+		echo "$BOOTNO" > /state/perch/bootcount
+		state_close
+		log "state partition /dev/$STATE_DEV (boot $BOOTNO), own disk $OWN_DISK; mounted only to save"
+	else
+		log "state partition /dev/$STATE_DEV cannot be mounted: no logs this boot"
+		STATE_DEV=""
+	fi
+}
+
+find_installed() { # no state partition: are we Perch installed into a kernel partition?
+	kpart_parse "/dev/$OWN_PART" || { log "no state partition on $OWN_DISK"; return; }
+	case "$KP_CMDLINE" in *perch.kpart=*) ;; *) log "no state partition on $OWN_DISK"; return;; esac
+	INSTALLED=1
+	OWN_NUM=$(cat "/sys/class/block/$OWN_PART/partition")
+	OWN_PRIO=$(own_flag priority)
+	size=$(cat "/sys/class/block/$OWN_PART/size")
+	start=$((size - LOG_SECTORS))
+	# only behind the signed kernel blob, with 1 MiB to spare for what follows the FIT inside it
+	if [ $start -gt 0 ] && [ $((start * 512)) -ge $((KP_BODY + KP_FIT_SIZE + 1048576)) ]; then
+		LOG_START=$start
+		log "installed on $OWN_DISK partition $OWN_NUM; logs go to the end of that partition"
+	else
+		log "installed on $OWN_DISK partition $OWN_NUM; no room for logs behind the kernel"
+	fi
+}
+
+own_flag() { # priority | tries | successful of our own partition, read from the disk
+	kpart_attrs "$OWN_PART" | tr ',' '\n' | awk -v n="$1" '$1 == n { print $2 }'
+}
+
+diag() { # hardware overview for the log
+	echo "== board: $(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)"
+	echo "== cmdline: $CMDLINE"
+	echo "== uptime: $(cat /proc/uptime)"
+	echo "== display"; ls /sys/class/drm /sys/class/graphics /sys/class/backlight 2>&1
+	for c in /sys/class/drm/card*-*/status; do [ -f "$c" ] && echo "$c: $(cat "$c")"; done
+	echo "== input"; cat /sys/class/input/input*/name 2>/dev/null
+	echo "== usb"; cat /sys/bus/usb/devices/*/product 2>/dev/null
+	echo "== partitions"; cat /proc/partitions
+	echo "== blkid"; blkid 2>/dev/null
+	echo "== deferred probes"; cat /sys/kernel/debug/devices_deferred 2>/dev/null
+	echo "== modules"; lsmod
+	echo "== iomem"; cat /proc/iomem
+}
+
+save_raw_log() { # a gzipped tar behind a one-sector header; "perch install --logs" reads it
+	d=$RUN/logs
+	rm -rf "$d"; mkdir -p "$d"
+	cp "$LOG" "$d/perch.log"
+	dmesg > "$d/dmesg"
+	diag > "$d/diag" 2>&1
+	( cd "$d" && tar -cf - perch.log dmesg diag ) | gzip > "$RUN/logs.tgz"
+	n=$(wc -c < "$RUN/logs.tgz")
+	[ "$n" -le $(( (LOG_SECTORS - 1) * 512 )) ] || return
+	# the header goes through a file: from a pipe dd may get it in pieces and pad each to a sector
+	printf 'PERCHLOG1\n%s\n' "$n" > "$RUN/logs.head"
+	{ dd if="$RUN/logs.head" bs=512 conv=sync 2>/dev/null; cat "$RUN/logs.tgz"; } > "$RUN/logs.raw"
+	dd if="$RUN/logs.raw" of="/dev/$OWN_PART" bs=512 seek="$LOG_START" conv=notrunc,fsync 2>/dev/null
+}
+
+save_log() { # copy the log, kernel messages and diagnostics to the state partition
+	[ -n "$LOG_START" ] && { save_raw_log; return; }
+	state_open || return
+	f=/state/perch/logs/boot-$(printf %04d "$BOOTNO")
+	cp "$LOG" "$f.log"
+	dmesg > "$f.dmesg"
+	diag > "$f.diag" 2>&1
+	for x in log dmesg diag; do cp "$f.$x" "/state/perch/last.$x"; done
+	state_close
+}
+
+# ------------------------------------------------------------------ modules and disks
+load_modules() {
+	ok=0; bad=0
+	while read -r m; do
+		[ -n "$m" ] || continue
+		if insmod "/lib/modules/$KVER/$m.ko" 2>>"$LOG"; then ok=$((ok + 1))
+		else bad=$((bad + 1)); log "insmod $m failed"; fi
+	done < "/lib/modules/$KVER/perch.order"
+	log "modules: $ok loaded, $bad failed"
+}
+
+wait_disks() {
+	i=0; stable=0; prev=""
+	panel=0 # boards where a framebuffer is expected: give the display drivers time to probe
+	grep -qa 'mediatek,mt8183' /proc/device-tree/compatible 2>/dev/null && panel=1
+	while [ $i -lt $((WAIT * 4)) ]; do
+		cur=$(ls /sys/class/block | tr '\n' ' ')
+		if [ "$cur" = "$prev" ]; then stable=$((stable + 1)); else stable=0; prev=$cur; fi
+		# settled: unchanged for 2 s after at least 3 s (USB needs a moment to enumerate)
+		if [ $stable -ge 8 ] && [ $i -ge 12 ]; then
+			if { [ -z "$OWN_KPART" ] || find_own_disk; } && { [ $panel = 0 ] || [ -e /dev/fb0 ]; }; then
+				break
+			fi
+		fi
+		usleep 250000
+		i=$((i + 1))
+	done
+	log "block devices after $((i / 4)) s: $cur"
+	if [ -e /dev/fb0 ]; then log "framebuffer: $(cat /sys/class/graphics/fb0/name 2>/dev/null)"
+	else log "no framebuffer"; fi
+}
+
+disk_desc() { # human readable name for a whole disk
+	d=$1; s=$(cat "/sys/class/block/$d/size" 2>/dev/null)
+	m=$(cat "/sys/class/block/$d/device/model" "/sys/class/block/$d/device/name" 2>/dev/null | head -n1)
+	case $d in
+		mmcblk*) t=$(cat "/sys/class/block/$d/device/type" 2>/dev/null); kind="${t:-MMC}";;
+		sd*) kind="USB/SCSI";; vd*) kind="virtio";; nvme*) kind="NVMe";; *) kind="disk";;
+	esac
+	echo "$kind $d ${m:+($m) }$(( ${s:-0} / 2048 )) MiB" | tr -s ' '
+}
+
+# ------------------------------------------------------------------ entries
+# An entry is a file $RUN/e/N with shell variables: TITLE KIND KERNEL INITRD DTB ARGS SRC
+NENT=0
+add_entry() { # TITLE KIND KERNEL INITRD DTB ARGS SRC [MENU: ID of the innermost submenu, 0 for none]
+	NENT=$((NENT + 1))
+	{
+		printf 'TITLE=%s\n' "'$(echo "$1" | sed "s/'/'\\\\''/g")'"
+		printf 'KIND=%s\nKERNEL=%s\nINITRD=%s\nDTB=%s\n' "'$2'" "'$3'" "'$4'" "'$5'"
+		printf 'ARGS=%s\n' "'$(echo "$6" | sed "s/'/'\\\\''/g")'"
+		printf 'SRC=%s\n' "'$7'"
+		printf 'MENU=%s\n' "${8:-0}"
+	} > "$RUN/e/$NENT"
+	log "entry $NENT: $1 | $2 $3 initrd=$4 dtb=$5 args=$6"
+}
+
+board_compat() { tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n1; }
+
+# The DTB file names that ${PERCH_DTBMAP:-/etc/perch/dtb-map} gives this board, one per line, most specific
+# compatible first. The map holds lines "compatible filename.dtb" (made at build time from the DTBs in Perch's
+# FIT). With several board compatibles the last one (the SoC) is left out, as dtb_rank does.
+board_dtb_names() {
+	_bn_list=$(board_compats) || return 0
+	_bn_n=$(printf '%s\n' "$_bn_list" | grep -c .)
+	_bn_i=0
+	printf '%s\n' "$_bn_list" | while read -r _bn_c; do
+		_bn_i=$((_bn_i + 1))
+		[ "$_bn_n" -gt 1 ] && [ "$_bn_i" -eq "$_bn_n" ] && break
+		awk -v c="$_bn_c" '$1 == c { print $2; exit }' "${PERCH_DTBMAP:-/etc/perch/dtb-map}" 2>/dev/null
+	done
+}
+
+# The first of this board's DTB names that DIR has: DIR/NAME, or nothing.
+board_tree() { # DIR
+	for _bt_n in $(board_dtb_names); do
+		[ -f "$1/$_bt_n" ] && { echo "$1/$_bt_n"; return 0; }
+	done
+	return 1
+}
+
+# The target's own DTB for this board, if it ships one: looked for in the version-specific places of the
+# target (MOUNT) first, then in the unversioned ones; within a place the most specific board name wins.
+# A file that is not for this board does not stop the search. KVER empty: only the unversioned places.
+target_dtb() { # MOUNT KVER
+	_td_places=""
+	if [ -n "$2" ]; then
+		_td_places="$1/boot/dtbs/$2 $1/boot/dtb-$2 $1/usr/lib/linux-image-$2 $1/usr/lib/firmware/$2/device-tree"
+		_td_places="$_td_places $1/lib/firmware/$2/device-tree $1/dtbs/$2 $1/dtb-$2"
+	fi
+	_td_places="$_td_places $1/boot/dtbs $1/boot/dtb"
+	_td_names=$(board_dtb_names)
+	for _td_d in $_td_places; do
+		# boot/dtb or boot/dtb-<version> may be the board's tree itself (flash-kernel), not a folder
+		if [ -f "$_td_d" ]; then
+			dtb_rank "$_td_d" >/dev/null && { echo "$_td_d"; return 0; }
+			continue
+		fi
+		[ -d "$_td_d" ] || continue
+		for _td_n in $_td_names; do
+			# a file directly in the folder before one in a subfolder (another version's, in boot/dtbs);
+			# the trailing slash makes find follow a folder that is a symlink
+			for _td_f in $(find "$_td_d/" -maxdepth 1 -name "$_td_n" 2>/dev/null; find "$_td_d/" -mindepth 2 -name "$_td_n" 2>/dev/null); do
+				dtb_rank "$_td_f" >/dev/null && { echo "$_td_f"; return 0; }
+			done
+		done
+	done
+	return 1
+}
+
+# The mount point of the root filesystem that ARGS names (root=UUID=, root=PARTUUID= or root=/dev/NAME),
+# if it is mounted by the scan.
+root_mount_for() { # ARGS
+	for _rm_w in $1; do
+		case $_rm_w in
+		root=UUID=*) mounted_by_uuid "${_rm_w#root=UUID=}"; return;;
+		root=PARTUUID=*)
+			_rm_pu=$(echo "${_rm_w#root=PARTUUID=}" | tr 'A-F' 'a-f')
+			while read -r _rm_m _rm_u _rm_t; do
+				[ "$(partuuid "${_rm_m#/mnt/}")" = "$_rm_pu" ] && { echo "$_rm_m"; return; }
+			done < $RUN/uuids
+			return;;
+		root=/dev/*)
+			_rm_p=${_rm_w#root=/dev/}
+			awk -v m="/mnt/$_rm_p" '$1 == m { print $1; exit }' $RUN/uuids
+			return;;
+		esac
+	done
+}
+
+# For a grub entry without a (found) devicetree line: the system's own tree for this board, or nothing.
+# Searched in MOUNT (the entry's filesystem), then in the root filesystem if ARGS names another one.
+# The kernel file's version comes from its name (vmlinuz-6.1.0-x gives 6.1.0-x; /casper/vmlinuz none).
+grub_dtb() { # PART MOUNT KERNEL-FILE ARGS
+	_gd_kv=${3##*/}
+	case $_gd_kv in *-*) _gd_kv=${_gd_kv#*-};; *) _gd_kv="";; esac
+	_gd_d=$(target_dtb "$2" "$_gd_kv")
+	if [ -z "$_gd_d" ]; then
+		_gd_r=$(root_mount_for "$4")
+		[ -n "$_gd_r" ] && [ "$_gd_r" != "$2" ] && _gd_d=$(target_dtb "$_gd_r" "$_gd_kv")
+	fi
+	[ -n "$_gd_d" ] && echo "$_gd_d"
+	return 0
+}
+
+partuuid() { # sysfs has it from Linux 6.1x on; Debian's 6.12 needs blkid
+	u=$(sed -n 's/^PARTUUID=//p' "/sys/class/block/$1/uevent")
+	[ -n "$u" ] || u=$(blkid -s PARTUUID -o value "/dev/$1" 2>/dev/null)
+	echo "$u" | tr 'A-F' 'a-f'
+}
+
+default_args() { # PARTITION: root on that partition, and the consoles Perch itself uses
+	c=""
+	for w in $CMDLINE; do case "$w" in console=*) c="$c $w";; esac; done
+	echo "root=PARTUUID=$(partuuid "$1") rw rootwait${c:- console=tty1}"
+}
+
+mounted_by_uuid() { # UUID -> mount point of the scanned filesystem with that UUID
+	awk -v u="$1" '$2 == u { print $1; exit }' $RUN/uuids
+}
+
+# ------------------------------------------------------------------ submenus
+# Each submenu that holds a bootable entry is a line of $RUN/menus: ID PARENT WHERE NAME. PARENT is 0 for a
+# top-level submenu, WHERE the location text of the titles, NAME the submenu's own title. An entry's file
+# has MENU=ID of its innermost submenu (0 for none). Registered once per scan (scan() empties the file).
+NMENU=0
+
+submenu_id() { # PARENT WHERE NAME -> the ID registered under them; returns 1 when there is none
+	while IFS='	' read -r id par wh nm; do
+		[ "$par" = "$1" ] && [ "$wh" = "$2" ] && [ "$nm" = "$3" ] && { echo "$id"; return 0; }
+	done < $RUN/menus
+	return 1
+}
+
+menu_of_path() { # WHERE PATH: sets MENU_ID to the innermost submenu of PATH (grub.awk's submenus field)
+	MENU_ID=0
+	[ "$2" = "-" ] && return
+	sep=$(printf '\037')
+	rest=$2; parent=0
+	while [ -n "$rest" ]; do
+		name=${rest%%$sep*}
+		case $rest in *$sep*) rest=${rest#*$sep};; *) rest="";; esac
+		id=$(submenu_id "$parent" "$1" "$name") || {
+			NMENU=$((NMENU + 1)); id=$NMENU
+			printf '%s\t%s\t%s\t%s\n' "$id" "$parent" "$1" "$name" >> $RUN/menus
+			# also kept in variables, with the count of entries beneath: drawing the menu reads no file
+			eval "MP_$id=\$parent MW_$id=\$1 MN_$id=\$name MC_$id=0"
+		}
+		eval "MC_$id=\$((MC_$id + 1))"  # the entry being added lies beneath every submenu of its path
+		parent=$id
+	done
+	MENU_ID=$parent
+}
+
+scan_grub() { # PART MOUNT CFG WHERE
+	p=$1; m=$2; w=$4
+	awk -f ${PERCH_LIB:-/lib/perch}/grub.awk "$3" > $RUN/grub.tsv 2>>"$LOG" || return 1
+	found=0
+	while IFS='	' read -r title uuid kernel initrd dtb args path; do
+		base=$m
+		if [ "$uuid" != "-" ]; then
+			b=$(mounted_by_uuid "$uuid"); [ -n "$b" ] && base=$b
+		fi
+		k=""; for c in "$base$kernel" "$base/boot$kernel"; do [ -f "$c" ] && { k=$c; break; }; done
+		[ -n "$k" ] || { log "grub entry '$title': kernel $kernel not found"; continue; }
+		i=""; [ "$initrd" != "-" ] && for c in "$base$initrd" "$base/boot$initrd"; do [ -f "$c" ] && { i=$c; break; }; done
+		d=""; [ "$dtb" != "-" ] && for c in "$base$dtb" "$base/boot$dtb"; do [ -f "$c" ] && { d=$c; break; }; done
+		[ "$args" = "-" ] && args=$(default_args "$p")
+		kind=file; [ -n "$d" ] && kind=file-dtb  # a devicetree line is part of the entry: use it
+		[ -n "$d" ] || d=$(grub_dtb "$p" "$base" "$k" "$args")
+		menu_of_path "$w" "$path"
+		add_entry "$title  [$w]" $kind "$k" "$i" "$d" "$args" "$p" "$MENU_ID"
+		found=1
+	done < $RUN/grub.tsv
+	[ $found = 1 ]
+}
+
+# For a filesystem without /etc/fstab (a separate /boot), the partition whose fstab mounts it at
+# /boot; otherwise the partition itself.
+root_part_for() { # PART MOUNT
+	if [ ! -f "$2/etc/fstab" ]; then
+		u=$(awk -v m="$2" '$1 == m { print $2 }' $RUN/uuids)
+		pu=$(partuuid "$1")
+		label=$(blkid -s LABEL -o value "/dev/$1" 2>/dev/null)
+		while read -r m2 _rest; do
+			[ -f "$m2/etc/fstab" ] || continue
+			if awk -v u="UUID=$u" -v p="PARTUUID=$pu" -v l="LABEL=$label" -v d="/dev/$1" '
+				$1 !~ /^#/ && $2 == "/boot" { s = $1; gsub(/"/, "", s)
+					if (s == u || tolower(s) == tolower(p) || (l != "LABEL=" && s == l) || s == d) found = 1 }
+				END { exit !found }' "$m2/etc/fstab"; then
+				echo "${m2#/mnt/}"; return
+			fi
+		done < $RUN/uuids
+	fi
+	echo "$1"
+}
+
+scan_plain() { # PART MOUNT: /boot/vmlinuz-*, Image-* (+ initrd.img-*), newest name first
+	p=$1; m=$2
+	for dir in "$m/boot" "$m"; do
+		ls "$dir" 2>/dev/null | grep -E '^(vmlinuz|Image|vmlinux)-[0-9]' | grep -v '\.kpart' | sort -r |
+		while read -r f; do
+			v=${f#*-}
+			i=""; for c in "initrd.img-$v" "initrd-$v" "initramfs-$v.img"; do
+				[ -f "$dir/$c" ] && { i="$dir/$c"; break; }; done
+			echo "$f|$dir/$f|$i|$v"
+		done
+		for f in Image vmlinuz; do
+			[ -f "$dir/$f" ] || continue
+			i=""; for c in initrd.img initrd; do [ -f "$dir/$c" ] && { i="$dir/$c"; break; }; done
+			echo "$f|$dir/$f|$i|"
+		done
+	done > $RUN/plain.lst
+	found=1
+	[ -s $RUN/plain.lst ] || found=0
+	rp=$(root_part_for "$p" "$m")
+	where=$p; [ "$rp" != "$p" ] && where="$p, root $rp"
+	while IFS='|' read -r f k i v; do
+		d=$(target_dtb "$m" "$v")
+		# a separate /boot has no usr/lib: look for the DTB in the root filesystem too
+		[ -z "$d" ] && [ "$rp" != "$p" ] && d=$(target_dtb "/mnt/$rp" "$v")
+		add_entry "$f  [$where]" file "$k" "$i" "$d" "$(default_args "$rp")" "$p"
+	done < $RUN/plain.lst
+	[ $found = 1 ]
+}
+
+# --- ChromeOS kernel partitions (kpart): read the vboot headers with od
+u32le() { od -A n -t u4 -j "$2" -N 4 "$1" | tr -d ' '; }
+u64le() { od -A n -t u8 -j "$2" -N 8 "$1" | tr -d ' '; }
+u32be() { od -A n -t x1 -j "$2" -N 4 "$1" | tr -d ' \n' | { read -r h; echo $((0x$h)); }; }
+
+kpart_parse() { # FILE -> sets KP_BODY KP_FIT_SIZE KP_CMDLINE; returns 1 if not a kpart
+	[ "$(head -c 8 "$1" 2>/dev/null)" = "CHROMEOS" ] || return 1
+	kb=$(u64le "$1" 16)                 # keyblock_size
+	ps=$(u64le "$1" "$kb")               # preamble_size
+	load=$(u64le "$1" $((kb + 48)))      # body_load_address
+	bl=$(u64le "$1" $((kb + 56)))        # bootloader_address
+	KP_BODY=$((kb + ps))
+	[ "$(u32be "$1" "$KP_BODY")" = "$((0xd00dfeed))" ] || return 1
+	KP_FIT_SIZE=$(u32be "$1" $((KP_BODY + 4)))
+	off=$((KP_BODY + bl - load - 8192))
+	KP_CMDLINE=$(dd if="$1" bs=4096 iflag=skip_bytes,count_bytes skip=$off count=4096 2>/dev/null | tr -d '\0' | tr '\n' ' ' | sed 's/ *$//')
+}
+
+scan_kpart() { # PART DEVICE-OR-FILE LABEL
+	kpart_parse "$2" || return 1
+	case "$KP_CMDLINE" in *perch.kpart=*) log "$1 holds another copy of Perch, not listed"; return 0;; esac
+	args=$KP_CMDLINE
+	# %U is the kernel partition's PARTUUID, as depthcharge fills it in
+	case "$args" in *%U*) args=$(echo "$args" | sed "s/%U/$(partuuid "$1")/g");; esac
+	add_entry "$3" kpart "$2" "" "" "$args" "$1"
+}
+
+kpart_attrs() { # PART -> " priority N, tries N, successful N" from the GPT entry
+	f=$(blkid -p -s PART_ENTRY_FLAGS -o value "/dev/$1" 2>/dev/null)
+	f=$(( ${f:-0} ))
+	echo "priority $(( (f >> 48) & 15 )), tries $(( (f >> 52) & 15 )), successful $(( (f >> 56) & 1 ))"
+}
+
+# --- FIT extraction (for kpart entries): walk the FDT structure block with dd/od
+fit_walk() { # FIT-FILE -> $RUN/fit.lst lines: path|prop|offset|len|value
+	f=$1
+	so=$(u32be "$f" 8); sto=$(u32be "$f" 12)
+	pos=$so; path=""
+	while :; do
+		tok=$(u32be "$f" $pos); pos=$((pos + 4))
+		case $tok in
+		1)  name=$(dd if="$f" bs=256 iflag=skip_bytes,count_bytes skip=$pos count=256 2>/dev/null | tr '\0' '\n' | head -n1)
+			pos=$(( (pos + ${#name} + 1 + 3) / 4 * 4 ))
+			[ -n "$name" ] && path="$path/$name";;
+		2)  path=${path%/*};;
+		3)  len=$(u32be "$f" $pos); no=$(u32be "$f" $((pos + 4))); pos=$((pos + 8))
+			pn=$(dd if="$f" bs=64 iflag=skip_bytes,count_bytes skip=$((sto + no)) count=64 2>/dev/null | tr '\0' '\n' | head -n1)
+			val=""
+			[ "$len" -le 128 ] && [ "$pn" != data ] && val=$(dd if="$f" bs=128 iflag=skip_bytes,count_bytes skip=$pos count=$len 2>/dev/null | tr '\0' ' ' | tr -cd ' -~' | tr '|' ' ' | sed 's/ $//')
+			echo "${path:-/}|$pn|$pos|$len|$val"
+			pos=$(( (pos + len + 3) / 4 * 4 ));;
+		4)  ;;
+		*)  break;;
+		esac
+	done > $RUN/fit.lst
+}
+
+fit_prop() { awk -F'|' -v p="$1" -v n="$2" -v k="$3" '$1 == p && $2 == n { print $k; exit }' $RUN/fit.lst; }
+
+fit_extract() { # FIT-FILE IMAGE-NODE OUT: write the image's data, decompressed
+	o=$(fit_prop "/images/$2" data 3); l=$(fit_prop "/images/$2" data 4)
+	c=$(fit_prop "/images/$2" compression 5)
+	[ -n "$o" ] || return 1
+	dd if="$1" bs=1M iflag=skip_bytes,count_bytes skip="$o" count="$l" of="$3.raw" 2>/dev/null
+	case "$c" in
+		lz4) lz4 -d -q -c "$3.raw" > "$3";;
+		lzma) unlzma -c "$3.raw" > "$3";;
+		gzip) gunzip -c "$3.raw" > "$3";;
+		*) mv "$3.raw" "$3";;
+	esac
+	rm -f "$3.raw"
+	[ -s "$3" ]
+}
+
+fit_configs() { awk -F'|' '$1 ~ /^\/configurations\/[^\/]+$/ { sub(/.*\//, "", $1); if (!seen[$1]++) print $1 }' $RUN/fit.lst; }
+
+# Sets CONF to the configuration whose device tree matches this board best (by the tree's own
+# compatible strings: kernels name and order their configurations as they like); 1 when none does.
+fit_board_config() { # FIT-FILE, after fit_walk
+	_best=999; CONF=""
+	for _conf in $(fit_configs); do  # own names: shell variables are global, fit_extract uses c, o, l
+		_fdt=$(fit_prop "/configurations/$_conf" fdt 5); _fdt=${_fdt%% *}
+		[ -n "$_fdt" ] || continue
+		fit_extract "$1" "$_fdt" $RUN/c.dtb || continue
+		_rank=$(dtb_rank $RUN/c.dtb) || continue
+		if [ "$_rank" -lt "$_best" ]; then _best=$_rank; CONF=$_conf; fi
+		[ "$_rank" -eq 0 ] && break
+	done
+	rm -f $RUN/c.dtb
+	[ -n "$CONF" ]
+}
+
+kpart_prepare() { # SRC (device or file) -> sets KERNEL INITRD OWN_FIT_DTB
+	kpart_parse "$1" || return 1
+	dd if="$1" bs=1M iflag=skip_bytes,count_bytes skip=$KP_BODY count=$KP_FIT_SIZE of=$RUN/fit 2>/dev/null
+	out "Reading the FIT image ..."
+	fit_walk $RUN/fit
+	matched=0
+	if fit_board_config $RUN/fit; then
+		conf=$CONF; matched=1
+	else
+		conf=$(fit_prop /configurations default 5)
+		[ -n "$conf" ] || conf=$(fit_configs | head -n 1)
+		log "kpart FIT: no device tree for this board ($(board_compat)); using $conf for the kernel only"
+	fi
+	kn=$(fit_prop "/configurations/$conf" kernel 5)
+	rn=$(fit_prop "/configurations/$conf" ramdisk 5)
+	fn=$(fit_prop "/configurations/$conf" fdt 5)
+	log "kpart FIT: configuration $conf kernel=$kn ramdisk=$rn fdt=$fn"
+	fit_extract $RUN/fit "$kn" $RUN/k.Image || return 1
+	KERNEL=$RUN/k.Image
+	INITRD=""
+	[ -n "$rn" ] && fit_extract $RUN/fit "$rn" $RUN/k.initrd && INITRD=$RUN/k.initrd
+	OWN_FIT_DTB=""
+	fn=${fn%% *}
+	[ $matched = 1 ] && [ -n "$fn" ] && fit_extract $RUN/fit "$fn" $RUN/k.dtb && OWN_FIT_DTB=$RUN/k.dtb
+	rm -f $RUN/fit
+	return 0
+}
+
+# --- wrapped kernels. Ubuntu's arm64 vmlinuz is an EFI program (a unified kernel image) whose .linux
+# section is an EFI "zboot" kernel: a compressed Image behind a small EFI unpacker. kexec needs the
+# plain Image.
+magic_at() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | tr -d '\0'; }
+u16le() { od -A n -t u2 -j "$2" -N 2 "$1" | tr -d ' '; }
+
+pe_section() { # FILE NAME -> "offset size" of that section of a PE file
+	pe=$(u32le "$1" 60)
+	[ "$(magic_at "$1" "$pe" 2)" = PE ] || return 1
+	n=$(u16le "$1" $((pe + 6)))
+	at=$((pe + 24 + $(u16le "$1" $((pe + 20)))))
+	while [ "$n" -gt 0 ]; do
+		if [ "$(magic_at "$1" $at 8)" = "$2" ]; then
+			len=$(u32le "$1" $((at + 8))); raw=$(u32le "$1" $((at + 16)))
+			[ "$raw" -lt "$len" ] && len=$raw
+			echo "$(u32le "$1" $((at + 20))) $len"
+			return 0
+		fi
+		at=$((at + 40)); n=$((n - 1))
+	done
+	return 1
+}
+
+unpack_kernel() { # sets KERNEL to something kexec can load (unchanged when it already is)
+	for step in 1 2; do
+		[ "$(magic_at "$KERNEL" 0 2)" = MZ ] || return 0
+		if [ "$(magic_at "$KERNEL" 4 4)" = zimg ]; then
+			o=$(u32le "$KERNEL" 8); l=$(u32le "$KERNEL" 12); c=$(magic_at "$KERNEL" 24 8)
+			out "Unpacking the kernel ($c) ..."
+			dd if="$KERNEL" of=$RUN/u.z bs=1M iflag=skip_bytes,count_bytes skip="$o" count="$l" 2>/dev/null
+			case "$c" in
+				zstd*) zstd -d -q -f $RUN/u.z -o $RUN/u.Image 2>>"$LOG";;
+				gzip*) gunzip -c $RUN/u.z > $RUN/u.Image 2>>"$LOG";;
+				lz4*) lz4 -d -q -f $RUN/u.z $RUN/u.Image 2>>"$LOG";;
+				xz*) unxz -c $RUN/u.z > $RUN/u.Image 2>>"$LOG";;
+				lzma*) unlzma -c $RUN/u.z > $RUN/u.Image 2>>"$LOG";;
+				*) log "zboot kernel with unknown compression '$c'"; return 1;;
+			esac || return 1
+			rm -f $RUN/u.z
+			KERNEL=$RUN/u.Image
+			return 0
+		fi
+		[ "$(magic_at "$KERNEL" 56 3)" = ARM ] && return 0   # a plain arm64 Image
+		sec=$(pe_section "$KERNEL" .linux) || return 0
+		out "Taking the kernel out of the EFI image ..."
+		dd if="$KERNEL" of=$RUN/u.linux$step bs=1M iflag=skip_bytes,count_bytes skip="${sec% *}" count="${sec#* }" 2>/dev/null || return 1
+		KERNEL=$RUN/u.linux$step
+	done
+	return 0
+}
+
+scan() {
+	NENT=0; SELF_N=""; rm -f $RUN/e/*
+	NMENU=0; : > $RUN/menus; VIEW=0
+	: > $RUN/uuids
+	: > $RUN/disks
+	# pass 1: mount every filesystem read-only, note kernel partitions
+	isodisks=" "
+	for s in /sys/class/block/*; do
+		p=${s##*/}
+		case $p in loop*|ram*|zram*|dm-*|mtdblock*|*boot[0-9]|*rpmb) continue;; esac
+		if [ -e "$s/partition" ]; then
+			disk=$(basename "$(readlink -f "$s/..")")
+			case "$isodisks" in *" $disk "*) continue;; esac  # already read as one ISO
+		else
+			echo "$(disk_desc "$p")" >> $RUN/disks
+			if ls -d "$s/$p"* >/dev/null 2>&1; then
+				# an installer ISO written to a stick has a partition table, but the whole
+				# disk is the ISO filesystem; anything else is read partition by partition
+				[ "$(blkid -s TYPE -o value "/dev/$p" 2>/dev/null)" = iso9660 ] || continue
+				isodisks="$isodisks$p "
+			fi
+		fi
+		[ "$p" = "$OWN_PART" ] && continue
+		grep -q '^PARTNAME=PERCH-STATE$' "$s/uevent" 2>/dev/null && continue
+		if [ "$(head -c 8 "/dev/$p" 2>/dev/null)" = "CHROMEOS" ]; then
+			echo "$p" >> $RUN/kparts; continue
+		fi
+		t=$(blkid -s TYPE -o value "/dev/$p" 2>/dev/null)
+		u=$(blkid -s UUID -o value "/dev/$p" 2>/dev/null)
+		case $t in
+			ext4|ext3) o=ro,noload;; ext2|vfat|iso9660) o=ro;; btrfs) o=ro,rescue=nologreplay;;
+			*) continue;;
+		esac
+		mkdir -p "/mnt/$p"
+		if mount -t "$t" -o "$o" "/dev/$p" "/mnt/$p" 2>>"$LOG"; then
+			echo "/mnt/$p ${u:--} $t" >> $RUN/uuids
+		else log "mount $p ($t) failed"; rmdir "/mnt/$p"; fi
+	done
+	# pass 2: boot entries from each filesystem; grub.cfg first, plain kernels otherwise
+	while read -r m u t; do
+		p=${m#/mnt/}
+		where="$p, grub"
+		if [ "$t" = iso9660 ]; then
+			label=$(blkid -s LABEL -o value "/dev/$p" 2>/dev/null)
+			where="${label:-ISO} on $p"
+		fi
+		got=0
+		for c in "$m/boot/grub/grub.cfg" "$m/grub/grub.cfg" "$m/@/boot/grub/grub.cfg"; do
+			[ -f "$c" ] && scan_grub "$p" "$m" "$c" "$where" && { got=1; break; }
+		done
+		[ $got = 1 ] || scan_plain "$p" "$m"
+	done < $RUN/uuids
+	for p in $(cat $RUN/kparts 2>/dev/null); do
+		scan_kpart "$p" "/dev/$p" "Kernel partition $p  [ChromeOS kpart: $(kpart_attrs "$p")]"
+	done
+	rm -f $RUN/kparts
+	if [ -n "$OWN_PART" ]; then  # the last entry: Perch starts another copy of itself
+		add_entry "Perch itself  [handover test: should show this menu again]" self "/dev/$OWN_PART" "" "" \
+			"$(echo "$CMDLINE" | sed 's/ *perch\.handover=[^ ]*//g')" "$OWN_PART"
+		SELF_N=$NENT
+	fi
+}
+
+# ------------------------------------------------------------------ boot
+is_mounted() { grep -q " $1 " /proc/mounts; }
+
+release_all() {
+	if [ -n "$LATE_SAVE" ]; then kill "$LATE_SAVE" 2>/dev/null; wait "$LATE_SAVE" 2>/dev/null; LATE_SAVE=""; fi
+	# a save that the kill interrupted leaves its lock and mount behind
+	if [ -d $RUN/state.lock ]; then state_unmount; rmdir $RUN/state.lock; fi
+	save_log
+	for m in /mnt/*; do is_mounted "$m" && umount "$m" 2>/dev/null; done
+}
+
+# Device tree for the next kernel: sets DTB_PASS, DTB_HOW and DTB_WHY (why this one). Default, the first
+# that applies: the entry's own tree merged with the firmware's memory, reserved areas and /firmware node;
+# else Perch's Debian tree for this board, merged; else the firmware's tree.
+# Letters: b or t the Debian tree, o the unchanged stock tree, w the firmware's tree, d the own tree unchanged.
+choose_dtb() { # FLAGS
+	fw=$RUN/fw.dtb
+	DTB_PASS=""; DTB_HOW="none given: kexec takes the running kernel's tree"; DTB_WHY="no letter given and no tree chosen"
+	_cd_fw=""
+	if cat /sys/firmware/fdt > $fw 2>/dev/null && [ -s $fw ]; then _cd_fw=$fw; fi
+	_cd_own=""; [ -n "$DTB" ] && [ -f "$DTB" ] && _cd_own=$DTB
+	_cd_trees=${PERCH_TREES:-/etc/perch/trees}
+	_cd_miss=""  # why each tree so far was passed over, as clauses joined by "; "
+	case "$1" in
+		*[obt]*) # a spare tree of this board: Debian's (b, or t) or the unchanged one of Perch's kernel (o)
+			case "$1" in
+				*[bt]*) _cd_dir=$_cd_trees/debian; _cd_label="Debian 13's tree"; _cd_kind=Debian;;
+				*) _cd_dir=$_cd_trees/stock; _cd_label="the unchanged tree of Perch's kernel"; _cd_kind=stock;;
+			esac
+			_cd_spare=$(board_tree "$_cd_dir")
+			if [ -z "$_cd_spare" ]; then
+				out "Perch carries no such tree for this board."
+				_cd_miss="Perch carries no $_cd_kind tree for this board"
+				[ -n "$_cd_fw" ] && { DTB_PASS=$_cd_fw; DTB_HOW="the firmware's tree"; }
+				DTB_WHY="$_cd_miss, so the firmware's tree is passed"
+				[ -n "$_cd_fw" ] || DTB_WHY="$_cd_miss, and there is no firmware tree either"
+				return
+			fi
+			if [ -z "$_cd_fw" ]; then
+				DTB_PASS=$_cd_spare; DTB_HOW="$_cd_label, without the firmware's additions"
+				DTB_WHY="the menu letter asks for $_cd_label; there is no firmware tree to merge it with"
+			elif merge_firmware_dtb "$_cd_spare" $_cd_fw $RUN/merged.dtb 2>>"$LOG"; then
+				DTB_PASS=$RUN/merged.dtb; DTB_HOW="$_cd_label, with the firmware's memory and reserved areas"
+				DTB_WHY="the menu letter asks for $_cd_label; it is merged with the firmware's tree"
+			else
+				DTB_PASS=$_cd_spare; DTB_HOW="$_cd_label, without the firmware's additions"
+				DTB_WHY="the menu letter asks for $_cd_label; merging it with the firmware's tree failed"
+			fi
+			return;;
+		*w*) # the firmware's tree
+			if [ -n "$_cd_fw" ]; then DTB_PASS=$_cd_fw; DTB_HOW="the firmware's tree"; fi
+			DTB_WHY="the menu letter asks for the firmware's tree"
+			return;;
+		*d*) # the entry's own tree, unchanged
+			if [ -n "$_cd_own" ]; then
+				DTB_PASS=$_cd_own; DTB_HOW="own tree $_cd_own, unchanged"
+				DTB_WHY="the menu letter asks for the entry's own tree, unchanged"
+			else
+				out "This entry has no device tree of its own."
+				DTB_WHY="the menu letter asks for the entry's own tree, but the entry has none"
+				[ -n "$_cd_fw" ] && { DTB_PASS=$_cd_fw; DTB_HOW="the firmware's tree"; DTB_WHY="$DTB_WHY, so the firmware's tree is passed"; }
+			fi
+			return;;
+	esac
+	# 1. the entry's own tree. A devicetree line in grub.cfg is the system's own choice; a tree found in
+	# the system, or the matched tree of a kernel partition, must be for this board.
+	_cd_ok=""
+	if [ -z "$_cd_own" ]; then
+		_cd_miss="the entry has no device tree of its own"
+	elif [ "$KIND" = file-dtb ] || [ "$KIND" = kpart ] || [ "$KIND" = self ] || dtb_rank "$_cd_own" >/dev/null; then
+		_cd_ok=1
+	else
+		_cd_miss="$_cd_own is not for this board"
+		log "$_cd_own is not for this board: not used"
+	fi
+	if [ -n "$_cd_ok" ]; then
+		case $KIND in
+			file-dtb) _cd_why="the entry's grub.cfg names $_cd_own, which is used without checking the board";;
+			kpart|self) _cd_why="the entry's own FIT carries a tree for this board";;
+			*) _cd_why="$_cd_own is for this board and was found in the system";;
+		esac
+		if [ -z "$_cd_fw" ]; then
+			DTB_PASS=$_cd_own; DTB_HOW="own tree $_cd_own, unchanged"
+			DTB_WHY="$_cd_why, and there is no firmware tree to merge it with"
+			return
+		fi
+		if merge_firmware_dtb "$_cd_own" $_cd_fw $RUN/merged.dtb 2>>"$LOG"; then
+			DTB_PASS=$RUN/merged.dtb; DTB_HOW="own tree $_cd_own, with the firmware's memory and reserved areas"
+			DTB_WHY=$_cd_why
+			return
+		fi
+		out "Could not merge $_cd_own with the firmware's tree."
+		_cd_miss="merging $_cd_own failed"
+	fi
+	# 2. Perch's Debian tree for this board, merged. Without a firmware tree to merge it with, unmerged.
+	_cd_spare=$(board_tree "$_cd_trees/debian")
+	if [ -n "$_cd_spare" ]; then
+		if [ -z "$_cd_fw" ]; then
+			DTB_PASS=$_cd_spare; DTB_HOW="Debian 13's tree, without the firmware's additions"
+			DTB_WHY="$_cd_miss, so Perch's Debian 13 tree for this board is passed unmerged"
+			return
+		fi
+		if merge_firmware_dtb "$_cd_spare" $_cd_fw $RUN/merged.dtb 2>>"$LOG"; then
+			DTB_PASS=$RUN/merged.dtb; DTB_HOW="Debian 13's tree, with the firmware's memory and reserved areas"
+			DTB_WHY="$_cd_miss, so Perch's Debian 13 tree for this board is used"
+			return
+		fi
+		out "Could not merge Perch's Debian tree with the firmware's tree."
+		_cd_miss="${_cd_miss:+$_cd_miss; }merging Perch's Debian tree failed"
+	else
+		_cd_miss="${_cd_miss:+$_cd_miss; }Perch carries no Debian tree for this board"
+	fi
+	# 3. the firmware's tree
+	if [ -n "$_cd_fw" ]; then
+		DTB_PASS=$_cd_fw; DTB_HOW="the firmware's tree"
+		DTB_WHY="$_cd_miss, so the firmware's tree is passed"
+	else
+		DTB_WHY="$_cd_miss, and there is no firmware tree either"
+	fi
+}
+
+clean_shutdown() { # FLAGS: let go of the screen (and with u the display driver) before kexec -e
+	umount /sys/kernel/debug 2>/dev/null
+	sync
+	for v in /sys/class/vtconsole/vtcon*; do
+		grep -q 'frame buffer' "$v/name" 2>/dev/null || continue
+		out "Releasing the framebuffer console ..."
+		echo 0 > "$v/bind"
+	done
+	case "$1" in *u*) ;; *) return;; esac
+	for c in /sys/class/drm/card[0-9] /sys/class/drm/card[0-9][0-9]; do
+		[ -e "$c/device/driver/unbind" ] || continue
+		dev=$(basename "$(readlink -f "$c/device")")
+		out "Unbinding the display driver from $dev ..."
+		echo "$dev" > "$c/device/driver/unbind"
+	done
+}
+
+# The command line for a talkative start: every initcall and all levels, plus the screen as console
+# when the line names no console at all (installers); a line's own consoles are left as they are.
+# Added before a "---", which installers give a meaning.
+verbose_args() { # ARGS
+	extra="initcall_debug ignore_loglevel"
+	case " $1 " in *" console="*) ;; *) extra="console=tty1 $extra";; esac
+	case " $1 " in
+		*" --- "*) printf '%s\n' "$1" | sed "s/\(^\| \)--- */\1$extra --- /; s/ *$//";;
+		*) echo "$1 $extra";;
+	esac
+}
+
+boot_entry() { # N FLAGS (see the menu)
+	. "$RUN/e/$1"
+	flags=$2
+	if [ "$KIND" = kpart ] || [ "$KIND" = self ]; then
+		kpart_prepare "$KERNEL" || { out "Could not read the kernel partition."; return 1; }
+		DTB=$OWN_FIT_DTB
+	fi
+	[ "$KIND" = self ] && ARGS="$ARGS perch.handover=${flags:-default}"
+	unpack_kernel || { out "Could not unpack the kernel (see $LOG)."; return 1; }
+	choose_dtb "$flags"
+	case "$flags" in *e*)
+		out "Command line (empty line keeps it):"; out "  $ARGS"; outn "> "
+		read_choice ""; [ -n "$CHOICE" ] && ARGS=$CHOICE;;
+	esac
+	case "$flags" in *v*) ARGS=$(verbose_args "$ARGS");; esac
+	# kexec_file_load builds the next kernel's device tree itself and ignores --dtb, so the older
+	# kexec_load is named explicitly unless "s" asks for the file call
+	loader=-c; call="kexec_load"
+	case "$flags" in *s*) loader=-s; call="kexec_file_load"
+		DTB_PASS=""; DTB_HOW="chosen by the kernel (kexec_file_load takes no device tree)"
+			DTB_WHY="the s letter asks for kexec_file_load, which takes no device tree";; esac
+	after="unmount"
+	case "$flags" in *u*) after="clean shutdown, display driver off";; *c*) after="clean shutdown";; esac
+	out ""
+	out "Starting: $TITLE"
+	out "  kernel  $KERNEL"
+	out "  initrd  ${INITRD:-(none)}"
+	out "  dtb     ${DTB_PASS:-(none)}"
+	out "  tree    $DTB_HOW"
+	out "  reason  $DTB_WHY"
+	out "  call    $call, then $after"
+	out "  args    $ARGS"
+	log "handover: entry $1 ($TITLE), variant '${flags:-default}': call=$call after=$after"
+	log "handover: kernel=$KERNEL initrd=$INITRD dtb=$DTB_PASS ($DTB_HOW)"
+	log "handover: device tree chosen because $DTB_WHY"
+	log "handover: args=$ARGS"
+	# Without --initrd the device tree could still point at Perch's initramfs (set by the firmware),
+	# so an empty archive is passed instead; the kernel then mounts root= as usual.
+	set -- kexec $loader -l "$KERNEL" --append="$ARGS" --initrd="${INITRD:-/etc/perch/empty.cpio}"
+	[ -n "$DTB_PASS" ] && set -- "$@" --dtb="$DTB_PASS"
+	if ! "$@" >> "$LOG" 2>&1; then
+		out "kexec -l failed:"; tail -n 5 "$LOG" | while read -r l; do out "  $l"; done
+		return 1
+	fi
+	log "kexec loaded, menu-to-kexec at $(uptime_s) s"
+	log "handover: jumping now, variant '${flags:-default}'"
+	out "kexec: loaded, jumping to the new kernel"
+	release_all  # saves the log, then nothing stays mounted
+	case "$flags" in *[cu]*) clean_shutdown "$flags";; esac
+	sync
+	kexec -e >> "$LOG" 2>&1
+	out "kexec -e returned: $(tail -n 1 "$LOG")"
+	return 1
+}
+
+confirm() { # QUESTION: true when the answer is "yes"
+	outn "$1 Type yes: "
+	read_choice ""
+	[ "$CHOICE" = yes ] || { out "Nothing changed."; return 1; }
+}
+
+set_own_flags() { # cgpt options: change the boot flags of Perch's own partition, nothing else
+	if cgpt add -i "$OWN_NUM" "$@" "/dev/$OWN_DISK" >>"$LOG" 2>&1; then
+		sync
+		out "Done: $(kpart_attrs "$OWN_PART")."
+		log "boot flags set ($*): $(kpart_attrs "$OWN_PART")"
+	else
+		out "cgpt failed: $(tail -n 1 "$LOG")"
+	fi
+	save_log
+}
+
+keep_perch() {
+	out ""
+	out "Perch will start at every power-on (Ctrl+D). Your systems stay in its menu."
+	out "If kexec to your system does not work, choose u to go back before relying on this."
+	confirm "Keep Perch?" && set_own_flags -P "$OWN_PRIO" -T 0 -S 1
+}
+
+remove_perch() {
+	out ""
+	out "The next power-on will start the previous system again. Perch stays on the disk, inactive."
+	confirm "Take Perch out of the boot order?" && set_own_flags -P 0 -T 0 -S 0
+}
+
+rescue_shell() {
+	out "Rescue shell on $1. Type 'exit' to return to the menu. Log: $LOG"
+	[ -n "$STATE_DEV" ] && out "Saved logs: mount /dev/$STATE_DEV /state  (umount it again before exit)"
+	save_log
+	( exec setsid -c sh -l < "/dev/$1" > "/dev/$1" 2>&1 )
+}
+
+info() {
+	out ""
+	out "== Perch $VERSION / kernel $KVER / board $(board_compat)"
+	out "modules: $(grep -c . /proc/modules) loaded; failed: $(grep -c 'insmod .* failed' "$LOG")"
+	out "display: $(ls /sys/class/drm 2>/dev/null | tr '\n' ' ')  fb: $(ls /dev/fb* 2>/dev/null | tr '\n' ' ')"
+	out "input:   $(cat /sys/class/input/*/name 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+	out "disks:"; while read -r l; do out "  $l"; done < $RUN/disks
+	out "kernel messages (warnings and errors):"
+	dmesg -r 2>/dev/null | grep -E '^<[0-3]>' | tail -n 12 | sed 's/^<.>//' | while read -r l; do out "  $l"; done
+	out ""
+}
+
+# The views: VIEW is 0 (main), the ID of a submenu, or "test". Every listing is in scan order.
+# A submenu's parent, location and name: read_menu sets M_PARENT M_WHERE M_NAME.
+read_menu() { # ID; returns 1 when there is no such submenu
+	case "$1" in ""|0|*[!0-9]*) return 1;; esac
+	[ "$1" -le $NMENU ] || return 1
+	eval "M_PARENT=\$MP_$1 M_WHERE=\$MW_$1 M_NAME=\$MN_$1"
+}
+
+child_of() { # MENU VIEW: sets CHILD to the submenu directly in VIEW that encloses MENU
+	cc=$1; CHILD=""
+	while read_menu "$cc"; do
+		if [ "$M_PARENT" = "$2" ]; then CHILD=$cc; return 0; fi
+		cc=$M_PARENT
+	done
+	return 1
+}
+
+sub_line() { # SUB: "mID) NAME >  (K entries)  [WHERE]"
+	read_menu "$1"
+	eval "n_under=\$MC_$1"
+	out "  m$1) $M_NAME >  ($n_under entries)  [$M_WHERE]"
+}
+
+# the entries and submenus directly in VIEW (Perch itself excluded); a submenu is listed where its first entry is
+list_items() { # VIEW
+	SHOWN=" "; k=1
+	while [ $k -le $NENT ]; do
+		. "$RUN/e/$k"
+		if [ "$k" != "$SELF_N" ]; then
+			if [ "$MENU" = "$1" ]; then
+				out "  $k) $TITLE"
+			elif child_of "$MENU" "$1"; then
+				case "$SHOWN" in *" $CHILD "*) ;; *) SHOWN="$SHOWN$CHILD "; sub_line "$CHILD";; esac
+			fi
+		fi
+		k=$((k + 1))
+	done
+}
+
+menu() {
+	out ""
+	case "$VIEW" in
+	0)
+		out "=============================================================="
+		out " Perch $VERSION  -  kernel $KVER  -  $(board_compat)  -  up $(uptime_s) s"
+		out "=============================================================="
+		[ -n "$HANDOVER" ] && out "  THIS PERCH WAS STARTED BY KEXEC (variant: $HANDOVER): the handover worked."
+		while read -r l; do out "  disk: $l"; done < $RUN/disks
+		if [ $INSTALLED = 1 ]; then
+			flags=$(kpart_attrs "$OWN_PART")
+			out "  Perch is installed in $OWN_DISK partition $OWN_NUM ($flags)."
+			case "$flags" in *"tries 0, successful 0"*)
+				case "$flags" in
+					"priority 0,"*) out "  It is out of the boot order: the next power-on starts the previous system.";;
+					*) out "  Trial boot: the next power-on starts the previous system again unless you choose k.";;
+				esac;;
+			esac
+		fi
+		out ""
+		nreal=$NENT; [ -n "$SELF_N" ] && nreal=$((NENT - 1))
+		list_items 0
+		[ "$nreal" = 0 ] && out "  No bootable systems found."
+		out ""
+		out "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off   t) test options"
+		[ $INSTALLED = 1 ] && out "  k) keep Perch (start it at every power-on)   u) take Perch out of the boot order"
+		[ -n "$TIMEOUT" ] && out "  Booting $DEFAULT in $TIMEOUT s unless you choose."
+		;;
+	test)
+		out "  == test options =="
+		out "  Letters after a number change how it starts (e.g. 1c, 2wv):"
+		out "    w firmware's device tree   d own tree unchanged   e edit command line   v verbose kernel"
+		out "    b Debian's device tree     o unchanged tree of Perch's kernel (test images)"
+		out "    c clean shutdown first     u clean + display driver off     s kexec_file_load"
+		if [ -n "$SELF_N" ]; then . "$RUN/e/$SELF_N"; out "  $SELF_N) $TITLE"; fi
+		[ $INSTALLED = 0 ] && [ -n "$SELF_N" ] && out "  k) handover self-test: Perch starts itself (letters work too, e.g. kcu)"
+		out "  0) back"
+		;;
+	*)
+		read_menu "$VIEW"
+		out "  == $M_NAME ==  [$M_WHERE]"
+		list_items "$VIEW"
+		out "  0) back"
+		out ""
+		out "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off"
+		;;
+	esac
+	outn "Choose: "
+}
+
+# Moves between the views: "mID" opens submenu ID, "0" goes back to its parent (or stays in main), "t" opens
+# the test options. Returns 1 for any other choice, which is left to main.
+change_view() { # CHOICE
+	case "$1" in
+		0) if [ "$VIEW" = test ]; then VIEW=0; else read_menu "$VIEW" && VIEW=$M_PARENT; fi;;
+		t|T) VIEW=test;;
+		[mM]*)
+			id=${1#?}
+			case "$id" in ""|*[!0-9]*) out "Unknown choice '$1'."; return 0;; esac
+			if [ "$id" -ge 1 ] && [ "$id" -le $NMENU ]; then VIEW=$id; else out "Unknown choice '$1'."; fi;;
+		*) return 1;;
+	esac
+	return 0
+}
+
+# ------------------------------------------------------------------ main
+main() {
+	for t in $TTYS; do printf '\nPerch %s starting (kernel %s)\n' "$VERSION" "$KVER" > "/dev/$t"; done
+	load_modules
+	out "Perch: modules loaded, waiting for disks ..."
+	wait_disks
+	add_tty1
+	find_state
+	[ -n "$HANDOVER" ] && log "started by kexec from Perch, variant '$HANDOVER'"
+	[ -n "$(arg shell "")" ] && rescue_shell "${TTYS##* }"
+	scan
+	log "menu ready at $(uptime_s) s, $NENT entries"
+	save_log
+	# keep kernel warnings and errors on the screen, but stop routine messages overwriting the menu
+	dmesg -n 4
+	( sleep 40; save_log ) &  # again later, with whatever probed late
+	LATE_SAVE=$!
+
+	while :; do
+		menu
+		read_choice "$TIMEOUT"
+		TIMEOUT=""   # the countdown runs once
+		log "choice '$CHOICE' from $CHOICE_TTY"
+		if [ $INSTALLED = 0 ] && [ -n "$SELF_N" ]; then  # "k" is the self-test entry by another name
+			case "$CHOICE" in [kK]|[kK][dwevcusotb]*) CHOICE=$SELF_N${CHOICE#?};; esac
+		fi
+		change_view "$CHOICE" && continue
+		case "$CHOICE" in
+			s|S) rescue_shell "$CHOICE_TTY";;
+			r|R) for m in /mnt/*; do is_mounted "$m" && umount "$m"; done; scan;;
+			i|I) info; outn "Press Enter to return to the menu."; read_choice "";;
+			"") ;;
+			k|K) if [ $INSTALLED = 1 ]; then keep_perch; else out "Unknown choice '$CHOICE'."; fi;;
+			u|U) if [ $INSTALLED = 1 ]; then remove_perch; else out "Unknown choice '$CHOICE'."; fi;;
+			b|B) release_all; reboot -f;;
+			p|P) release_all; poweroff -f;;
+			*)
+				n=${CHOICE%%[!0-9]*}; fl=${CHOICE#"$n"}
+				case "$fl" in *[!dwevcusotb]*) n="";; esac
+				if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le $NENT ]; then
+					boot_entry "$n" "$fl" || { out "Boot failed; back to the menu."; save_log; }
+				else
+					out "Unknown choice '$CHOICE'."
+				fi;;
+		esac
+	done
+}
+
+[ -n "$PERCH_SOURCE_ONLY" ] || main

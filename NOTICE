@@ -1,0 +1,13 @@
+Perch - ARM Chromebook Linux Loader
+Copyright 2026 The Perch Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The repository contains source only. Images made by "perch build" also contain third-party
+software downloaded from Debian at build time, under its own license: the Linux kernel,
+BusyBox and kexec-tools (GPL-2.0), blkid, lz4, zstd and cgpt (GPL or BSD), and the shared libraries
+they use (glibc, libblkid, liblz4, xxHash, zlib, Xen). "out/perch-<board>.json" lists the exact
+package versions. The default kernel for the kukui boards is not Debian's: it is hexdump0815's
+build of Linux 6.18 for MediaTek Chromebooks (GPL-2.0, sources and configuration at
+https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel), downloaded from that
+project's releases and checked against a pinned SHA256. The boot menu will include LVGL (MIT).

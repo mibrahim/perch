@@ -1,0 +1,539 @@
+[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x410fd034]
+[    0.000000] Linux version 6.18.34-stb-cbm+ (root@aarch64-01) (gcc (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #1 SMP PREEMPT Wed Jul  1 16:32:51 CEST 2026
+[    0.000000] KASLR disabled due to lack of seed
+[    0.000000] Machine model: Google kappa board
+[    0.000000] Reserved memory: created DMA memory pool at 0x000000013ff00000, size 1 MiB
+[    0.000000] OF: reserved mem: initialized node audio-dma-pool, compatible id shared-dma-pool
+[    0.000000] OF: reserved mem: 0x000000013ff00000..0x000000013fffffff (1024 KiB) nomap non-reusable audio-dma-pool
+[    0.000000] OF: reserved mem: 0x00000000ffedb000..0x00000000fffdafff (1024 KiB) map non-reusable ramoops
+[    0.000000] Reserved memory: created DMA memory pool at 0x0000000050000000, size 41 MiB
+[    0.000000] OF: reserved mem: initialized node memory@50000000, compatible id shared-dma-pool
+[    0.000000] OF: reserved mem: 0x0000000050000000..0x00000000528fffff (41984 KiB) nomap non-reusable memory@50000000
+[    0.000000] NUMA: Faking a node at [mem 0x0000000040000000-0x000000013fffffff]
+[    0.000000] NODE_DATA(0) allocated [mem 0x13f6aafc0-0x13f6adabf]
+[    0.000000] Zone ranges:
+[    0.000000]   DMA      [mem 0x0000000040000000-0x00000000ffffffff]
+[    0.000000]   DMA32    empty
+[    0.000000]   Normal   [mem 0x0000000100000000-0x000000013fffffff]
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000040000000-0x000000004fffffff]
+[    0.000000]   node   0: [mem 0x0000000050000000-0x00000000528fffff]
+[    0.000000]   node   0: [mem 0x0000000052900000-0x00000000545fffff]
+[    0.000000]   node   0: [mem 0x0000000054700000-0x00000000ffdfffff]
+[    0.000000]   node   0: [mem 0x0000000100000000-0x000000013fefffff]
+[    0.000000]   node   0: [mem 0x000000013ff00000-0x000000013fffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000040000000-0x000000013fffffff]
+[    0.000000] On node 0, zone DMA: 256 pages in unavailable ranges
+[    0.000000] On node 0, zone Normal: 512 pages in unavailable ranges
+[    0.000000] psci: probing for conduit method from DT.
+[    0.000000] psci: PSCIv1.1 detected in firmware.
+[    0.000000] psci: Using standard PSCI v0.2 function IDs
+[    0.000000] psci: MIGRATE_INFO_TYPE not supported.
+[    0.000000] psci: SMC Calling Convention v1.1
+[    0.000000] percpu: Embedded 25 pages/cpu s63128 r8192 d31080 u102400
+[    0.000000] pcpu-alloc: s63128 r8192 d31080 u102400 alloc=25*4096
+[    0.000000] pcpu-alloc: [0] 0 [0] 1 [0] 2 [0] 3 [0] 4 [0] 5 [0] 6 [0] 7 
+[    0.000000] Detected VIPT I-cache on CPU0
+[    0.000000] CPU features: detected: GICv3 CPU interface
+[    0.000000] CPU features: detected: ARM erratum 845719
+[    0.000000] alternatives: applying boot alternatives
+[    0.000000] Kernel command line: cros_secure console=tty1 perch.kpart=9957521d-864f-41ef-b2a8-72d196fcc8cb  perch.handover=default
+[    0.000000] Unknown kernel command line parameters "cros_secure", will be passed to user space.
+[    0.000000] printk: log buffer data + meta data: 131072 + 458752 = 589824 bytes
+[    0.000000] Dentry cache hash table entries: 524288 (order: 10, 4194304 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 262144 (order: 9, 2097152 bytes, linear)
+[    0.000000] software IO TLB: area num 8.
+[    0.000000] software IO TLB: mapped [mem 0x00000000fbe00000-0x00000000ffe00000] (64MB)
+[    0.000000] Fallback order for Node 0: 0 
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 1047808
+[    0.000000] Policy zone: Normal
+[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=8, Nodes=1
+[    0.000000] rcu: Preemptible hierarchical RCU implementation.
+[    0.000000] rcu: 	RCU event tracing is enabled.
+[    0.000000] rcu: 	RCU restricting CPUs from NR_CPUS=512 to nr_cpu_ids=8.
+[    0.000000] 	Trampoline variant of Tasks RCU enabled.
+[    0.000000] 	Tracing variant of Tasks RCU enabled.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+[    0.000000] rcu: Adjusting geometry for rcu_fanout_leaf=16, nr_cpu_ids=8
+[    0.000000] RCU Tasks: Setting shift to 3 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=8.
+[    0.000000] RCU Tasks Trace: Setting shift to 3 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=8.
+[    0.000000] NR_IRQS: 64, nr_irqs: 64, preallocated irqs: 0
+[    0.000000] GICv3: GIC: Using split EOI/Deactivate mode
+[    0.000000] GICv3: 640 SPIs implemented
+[    0.000000] GICv3: 0 Extended SPIs implemented
+[    0.000000] Root IRQ handler: gic_handle_irq
+[    0.000000] GICv3: GICv3 features: 16 PPIs
+[    0.000000] GICv3: GICD_CTLR.DS=0, SCR_EL3.FIQ=0
+[    0.000000] GICv3: CPU0: found redistributor 0 region 0:0x000000000c100000
+[    0.000000] GICv3: GIC: PPI partition interrupt-partition-0[0] { /cpus/cpu@0[0] /cpus/cpu@1[1] /cpus/cpu@2[2] /cpus/cpu@3[3] }
+[    0.000000] GICv3: GIC: PPI partition interrupt-partition-1[1] { /cpus/cpu@100[4] /cpus/cpu@101[5] /cpus/cpu@102[6] /cpus/cpu@103[7] }
+[    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    0.000000] arch_timer: cp15 timer running at 13.00MHz (phys).
+[    0.000000] clocksource: arch_sys_counter: mask: 0xffffffffffffff max_cycles: 0x2ff89eacb, max_idle_ns: 440795202429 ns
+[    0.000000] sched_clock: 56 bits at 13MHz, resolution 76ns, wraps every 4398046511101ns
+[    0.000415] Console: colour dummy device 80x25
+[    0.000425] printk: legacy console [tty1] enabled
+[    0.000831] Calibrating delay loop (skipped), value calculated using timer frequency.. 26.00 BogoMIPS (lpj=52000)
+[    0.000846] pid_max: default: 32768 minimum: 301
+[    0.000926] LSM: initializing lsm=capability,apparmor
+[    0.001135] AppArmor: AppArmor initialized
+[    0.001205] Mount-cache hash table entries: 8192 (order: 4, 65536 bytes, linear)
+[    0.001226] Mountpoint-cache hash table entries: 8192 (order: 4, 65536 bytes, linear)
+[    0.003094] rcu: Hierarchical SRCU implementation.
+[    0.003107] rcu: 	Max phase no-delay instances is 1000.
+[    0.003266] Timer migration: 1 hierarchy levels; 8 children per group; 1 crossnode level
+[    0.003891] smp: Bringing up secondary CPUs ...
+[    0.004591] Detected VIPT I-cache on CPU1
+[    0.004709] GICv3: CPU1: found redistributor 1 region 0:0x000000000c120000
+[    0.004746] CPU1: Booted secondary processor 0x0000000001 [0x410fd034]
+[    0.005362] Detected VIPT I-cache on CPU2
+[    0.005450] GICv3: CPU2: found redistributor 2 region 0:0x000000000c140000
+[    0.005463] CPU2: Booted secondary processor 0x0000000002 [0x410fd034]
+[    0.006057] Detected VIPT I-cache on CPU3
+[    0.006144] GICv3: CPU3: found redistributor 3 region 0:0x000000000c160000
+[    0.006156] CPU3: Booted secondary processor 0x0000000003 [0x410fd034]
+[    0.006865] CPU features: detected: Spectre-v2
+[    0.006874] CPU features: detected: Spectre-BHB
+[    0.006877] CPU features: detected: ARM erratum 858921
+[    0.006882] Detected VIPT I-cache on CPU4
+[    0.006953] GICv3: CPU4: found redistributor 100 region 0:0x000000000c180000
+[    0.006959] arch_timer: Enabling local workaround for ARM erratum 858921
+[    0.006969] arch_timer: CPU4: Trapping CNTVCT access
+[    0.006976] CPU4: Booted secondary processor 0x0000000100 [0x410fd092]
+[    0.007560] Detected VIPT I-cache on CPU5
+[    0.007619] GICv3: CPU5: found redistributor 101 region 0:0x000000000c1a0000
+[    0.007624] arch_timer: Enabling local workaround for ARM erratum 858921
+[    0.007629] arch_timer: CPU5: Trapping CNTVCT access
+[    0.007633] CPU5: Booted secondary processor 0x0000000101 [0x410fd092]
+[    0.008259] Detected VIPT I-cache on CPU6
+[    0.008320] GICv3: CPU6: found redistributor 102 region 0:0x000000000c1c0000
+[    0.008325] arch_timer: Enabling local workaround for ARM erratum 858921
+[    0.008330] arch_timer: CPU6: Trapping CNTVCT access
+[    0.008334] CPU6: Booted secondary processor 0x0000000102 [0x410fd092]
+[    0.008960] Detected VIPT I-cache on CPU7
+[    0.009021] GICv3: CPU7: found redistributor 103 region 0:0x000000000c1e0000
+[    0.009026] arch_timer: Enabling local workaround for ARM erratum 858921
+[    0.009031] arch_timer: CPU7: Trapping CNTVCT access
+[    0.009035] CPU7: Booted secondary processor 0x0000000103 [0x410fd092]
+[    0.009103] smp: Brought up 1 node, 8 CPUs
+[    0.009246] SMP: Total of 8 processors activated.
+[    0.009253] CPU: All CPU(s) started at EL2
+[    0.009280] CPU features: detected: 32-bit EL0 Support
+[    0.009287] CPU features: detected: 32-bit EL1 Support
+[    0.009295] CPU features: detected: CRC32 instructions
+[    0.009307] CPU features: detected: PMUv3
+[    0.009354] alternatives: applying system-wide alternatives
+[    0.010997] Memory: 3963124K/4191232K available (16768K kernel code, 1662K rwdata, 7056K rodata, 1728K init, 572K bss, 221136K reserved, 0K cma-reserved)
+[    0.012179] devtmpfs: initialized
+[    0.021175] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+[    0.021217] posixtimers hash table entries: 4096 (order: 4, 65536 bytes, linear)
+[    0.021313] futex hash table entries: 2048 (131072 bytes on 1 NUMA nodes, total 128 KiB, linear).
+[    0.021390] 25760 pages in range for non-PLT usage
+[    0.021393] 517280 pages in range for PLT usage
+[    0.021536] pinctrl core: initialized pinctrl subsystem
+[    0.023572] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    0.024097] DMA: preallocated 512 KiB GFP_KERNEL pool for atomic allocations
+[    0.024173] DMA: preallocated 512 KiB GFP_KERNEL|GFP_DMA pool for atomic allocations
+[    0.024246] DMA: preallocated 512 KiB GFP_KERNEL|GFP_DMA32 pool for atomic allocations
+[    0.024285] audit: initializing netlink subsys (disabled)
+[    0.024395] audit: type=2000 audit(0.024:1): state=initialized audit_enabled=0 res=1
+[    0.025097] thermal_sys: Registered thermal governor 'step_wise'
+[    0.025101] thermal_sys: Registered thermal governor 'power_allocator'
+[    0.025149] cpuidle: using governor ladder
+[    0.025174] cpuidle: using governor menu
+[    0.025273] hw-breakpoint: found 6 breakpoint and 4 watchpoint registers.
+[    0.025377] ASID allocator initialised with 65536 entries
+[    0.025767] Serial: AMBA PL011 UART driver
+[    0.031701] /soc/interrupt-controller@c000000: Fixed dependency cycle(s) with /soc/interrupt-controller@c000000
+[    0.031885] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58/aux-bus/panel
+[    0.032045] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    0.032219] /soc/i2c@11008000/anx7625@58/aux-bus/panel: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    0.032328] /soc/i2c@1100f000/it6505dptx@5c: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    0.032410] /soc/syscon@14000000: Fixed dependency cycle(s) with /soc/ovl@1400a000
+[    0.032440] /soc/syscon@14000000: Fixed dependency cycle(s) with /soc/ovl@14008000
+[    0.032548] /soc/ovl@14008000: Fixed dependency cycle(s) with /soc/ovl@14009000
+[    0.032571] /soc/ovl@14008000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.032676] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/rdma@1400b000
+[    0.032701] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/ovl@14008000
+[    0.032725] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.032783] /soc/ovl@1400a000: Fixed dependency cycle(s) with /soc/rdma@1400c000
+[    0.032813] /soc/ovl@1400a000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.032913] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/color@1400e000
+[    0.032949] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/ovl@14009000
+[    0.032974] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033015] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    0.033046] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/ovl@1400a000
+[    0.033078] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033171] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/ccorr@1400f000
+[    0.033220] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/rdma@1400b000
+[    0.033247] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033330] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/aal@14010000
+[    0.033392] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/color@1400e000
+[    0.033420] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033491] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/gamma@14011000
+[    0.033569] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/ccorr@1400f000
+[    0.033598] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033655] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/dither@14012000
+[    0.033749] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/aal@14010000
+[    0.033778] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033820] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    0.033931] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/gamma@14011000
+[    0.033962] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.033984] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    0.034116] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/dither@14012000
+[    0.034149] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.034170] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/i2c@1100f000/it6505dptx@5c
+[    0.034223] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/rdma@1400c000
+[    0.034258] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.041544] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58/aux-bus/panel
+[    0.041645] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    0.041738] /soc/i2c@11008000/anx7625@58/aux-bus/panel: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    0.042262] /soc/i2c@1100f000/it6505dptx@5c: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    0.043161] /soc/syscon@14000000: Fixed dependency cycle(s) with /soc/ovl@1400a000
+[    0.043184] /soc/syscon@14000000: Fixed dependency cycle(s) with /soc/ovl@14008000
+[    0.043274] /soc/syscon@14000000: Fixed dependency cycle(s) with /soc/ovl@14008000
+[    0.043367] /soc/ovl@14008000: Fixed dependency cycle(s) with /soc/ovl@14009000
+[    0.043382] /soc/ovl@14008000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.043544] /soc/ovl@14008000: Fixed dependency cycle(s) with /soc/ovl@14009000
+[    0.043629] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/rdma@1400b000
+[    0.043645] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/ovl@14008000
+[    0.043676] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.043770] /soc/syscon@14000000: Fixed dependency cycle(s) with /soc/ovl@1400a000
+[    0.043823] /soc/ovl@1400a000: Fixed dependency cycle(s) with /soc/rdma@1400c000
+[    0.043843] /soc/ovl@1400a000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.043992] /soc/ovl@14009000: Fixed dependency cycle(s) with /soc/rdma@1400b000
+[    0.044073] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/color@1400e000
+[    0.044097] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/ovl@14009000
+[    0.044129] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.044245] /soc/ovl@1400a000: Fixed dependency cycle(s) with /soc/rdma@1400c000
+[    0.044285] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    0.044306] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/ovl@1400a000
+[    0.044342] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.044483] /soc/rdma@1400b000: Fixed dependency cycle(s) with /soc/color@1400e000
+[    0.044556] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/ccorr@1400f000
+[    0.044587] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/rdma@1400b000
+[    0.044619] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.044755] /soc/color@1400e000: Fixed dependency cycle(s) with /soc/ccorr@1400f000
+[    0.044821] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/aal@14010000
+[    0.044860] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/color@1400e000
+[    0.044904] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.045032] /soc/ccorr@1400f000: Fixed dependency cycle(s) with /soc/aal@14010000
+[    0.045091] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/gamma@14011000
+[    0.045140] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/ccorr@1400f000
+[    0.045173] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.045294] /soc/aal@14010000: Fixed dependency cycle(s) with /soc/gamma@14011000
+[    0.045343] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/dither@14012000
+[    0.045401] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/aal@14010000
+[    0.045436] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.045548] /soc/gamma@14011000: Fixed dependency cycle(s) with /soc/dither@14012000
+[    0.045589] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    0.045658] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/gamma@14011000
+[    0.045692] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.045797] /soc/dither@14012000: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    0.045894] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    0.045923] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    0.046006] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/dither@14012000
+[    0.046056] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.046160] /soc/rdma@1400c000: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    0.046214] /soc/i2c@1100f000/it6505dptx@5c: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    0.046257] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/i2c@1100f000/it6505dptx@5c
+[    0.046290] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/rdma@1400c000
+[    0.046339] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/syscon@14000000
+[    0.049144] HugeTLB: registered 1.00 GiB page size, pre-allocated 0 pages
+[    0.049159] HugeTLB: 0 KiB vmemmap can be freed for a 1.00 GiB page
+[    0.049165] HugeTLB: registered 32.0 MiB page size, pre-allocated 0 pages
+[    0.049170] HugeTLB: 0 KiB vmemmap can be freed for a 32.0 MiB page
+[    0.049175] HugeTLB: registered 2.00 MiB page size, pre-allocated 0 pages
+[    0.049180] HugeTLB: 0 KiB vmemmap can be freed for a 2.00 MiB page
+[    0.049184] HugeTLB: registered 64.0 KiB page size, pre-allocated 0 pages
+[    0.049189] HugeTLB: 0 KiB vmemmap can be freed for a 64.0 KiB page
+[    0.116185] raid6: neonx8   gen()  5654 MB/s
+[    0.184223] raid6: neonx4   gen()  5963 MB/s
+[    0.252265] raid6: neonx2   gen()  4810 MB/s
+[    0.320307] raid6: neonx1   gen()  3589 MB/s
+[    0.388349] raid6: int64x8  gen()  2572 MB/s
+[    0.456392] raid6: int64x4  gen()  2849 MB/s
+[    0.524437] raid6: int64x2  gen()  2754 MB/s
+[    0.592479] raid6: int64x1  gen()  2273 MB/s
+[    0.592484] raid6: using algorithm neonx4 gen() 5963 MB/s
+[    0.660514] raid6: .... xor() 4516 MB/s, rmw enabled
+[    0.660519] raid6: using neon recovery algorithm
+[    0.660979] iommu: Default domain type: Translated
+[    0.660986] iommu: DMA domain TLB invalidation policy: strict mode
+[    0.661367] SCSI subsystem initialized
+[    0.661461] libata version 3.00 loaded.
+[    0.661566] usbcore: registered new interface driver usbfs
+[    0.661584] usbcore: registered new interface driver hub
+[    0.661601] usbcore: registered new device driver usb
+[    0.661752] pps_core: LinuxPPS API ver. 1 registered
+[    0.661758] pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti <giometti@linux.it>
+[    0.661767] PTP clock support registered
+[    0.661784] EDAC MC: Ver: 3.0.0
+[    0.661919] scmi_core: SCMI protocol bus registered
+[    0.662892] vgaarb: loaded
+[    0.663056] clocksource: Switched to clocksource arch_sys_counter
+[    0.663197] VFS: Disk quotas dquot_6.6.0
+[    0.663210] VFS: Dquot-cache hash table entries: 512 (order 0, 4096 bytes)
+[    0.663525] AppArmor: AppArmor Filesystem Enabled
+[    0.665857] NET: Registered PF_INET protocol family
+[    0.665985] IP idents hash table entries: 65536 (order: 7, 524288 bytes, linear)
+[    0.667547] tcp_listen_portaddr_hash hash table entries: 2048 (order: 3, 32768 bytes, linear)
+[    0.667611] Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.667621] TCP established hash table entries: 32768 (order: 6, 262144 bytes, linear)
+[    0.667707] TCP bind hash table entries: 32768 (order: 8, 1048576 bytes, linear)
+[    0.668023] TCP: Hash tables configured (established 32768 bind 32768)
+[    0.668110] UDP hash table entries: 2048 (order: 5, 131072 bytes, linear)
+[    0.668180] UDP-Lite hash table entries: 2048 (order: 5, 131072 bytes, linear)
+[    0.668330] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    0.668570] RPC: Registered named UNIX socket transport module.
+[    0.668580] RPC: Registered udp transport module.
+[    0.668585] RPC: Registered tcp transport module.
+[    0.668588] RPC: Registered tcp-with-tls transport module.
+[    0.668593] RPC: Registered tcp NFSv4.1 backchannel transport module.
+[    0.668602] PCI: CLS 0 bytes, default 64
+[    0.668729] Unpacking initramfs...
+[    0.676667] kvm [1]: nv: 568 coarse grained trap handlers
+[    0.676879] kvm [1]: IPA Size Limit: 40 bits
+[    0.677390] kvm [1]: vgic-v2@c420000
+[    0.677420] kvm [1]: GIC system register CPU interface enabled
+[    0.677440] kvm [1]: vgic interrupt IRQ18
+[    0.677461] kvm [1]: Hyp nVHE mode initialized successfully
+[    0.678304] Initialise system trusted keyrings
+[    0.678400] workingset: timestamp_bits=42 max_order=20 bucket_order=0
+[    0.678575] squashfs: version 4.0 (2009/01/31) Phillip Lougher
+[    0.678708] NFS: Registering the id_resolver key type
+[    0.678723] Key type id_resolver registered
+[    0.678727] Key type id_legacy registered
+[    0.678739] nfs4filelayout_init: NFSv4 File Layout Driver Registering...
+[    0.678748] nfs4flexfilelayout_init: NFSv4 Flexfile Layout Driver Registering...
+[    0.701797] NET: Registered PF_ALG protocol family
+[    0.701829] xor: measuring software checksum speed
+[    0.702235]    8regs           :  8178 MB/sec
+[    0.702652]    32regs          :  7969 MB/sec
+[    0.703173]    arm64_neon      :  6351 MB/sec
+[    0.703178] xor: using function: 8regs (8178 MB/sec)
+[    0.703191] Key type asymmetric registered
+[    0.703196] Asymmetric key parser 'x509' registered
+[    0.703252] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 243)
+[    0.703342] io scheduler mq-deadline registered
+[    0.703348] io scheduler kyber registered
+[    0.703370] io scheduler bfq registered
+[    0.705194] ledtrig-cpu: registered to indicate activity on CPUs
+[    0.713840] mtk-socinfo mtk-socinfo.0.auto: MediaTek Kompanio 500 (MT8183) SoC detected.
+[    0.716290] Serial: 8250/16550 driver, 4 ports, IRQ sharing enabled
+[    0.737538] 11002000.serial: ttyS0 at MMIO 0x11002000 (irq = 240, base_baud = 1625000) is a ST16650V2
+[    0.758369] 11003000.serial: ttyS1 at MMIO 0x11003000 (irq = 241, base_baud = 1625000) is a ST16650V2
+[    0.759000] Serial: AMBA driver
+[    0.765164] loop: module loaded
+[    0.766094] /soc/pwrap@1000d000/pmic/regulators: Fixed dependency cycle(s) with /soc/pwrap@1000d000/pmic/regulators/buck_vs2
+[    0.766123] /soc/pwrap@1000d000/pmic/regulators: Fixed dependency cycle(s) with /soc/pwrap@1000d000/pmic/regulators/buck_vdram1
+[    0.766138] /soc/pwrap@1000d000/pmic/regulators: Fixed dependency cycle(s) with /soc/pwrap@1000d000/pmic/regulators/buck_vs1
+[    0.767096] megasas: 07.734.00.00-rc1
+[    0.768828] spi-nor spi1.0: supply vcc not found, using dummy regulator
+[    0.769007] spi-nor spi1.0: found w25q64jwm, expected w25q64dw
+[    1.035376] Freeing initrd memory: 2616K
+[    1.037173] e1000: Intel(R) PRO/1000 Network Driver
+[    1.037191] e1000: Copyright (c) 1999-2006 Intel Corporation.
+[    1.037220] e1000e: Intel(R) PRO/1000 Network Driver
+[    1.037225] e1000e: Copyright(c) 1999 - 2015 Intel Corporation.
+[    1.037245] igb: Intel(R) Gigabit Ethernet Network Driver
+[    1.037249] igb: Copyright (c) 2007-2014 Intel Corporation.
+[    1.037266] igbvf: Intel(R) Gigabit Virtual Function Network Driver
+[    1.037271] igbvf: Copyright (c) 2009 - 2012 Intel Corporation.
+[    1.037288] sky2: driver version 1.30
+[    1.037305] PPP generic driver version 2.4.2
+[    1.037393] PPP BSD Compression module registered
+[    1.037400] PPP Deflate Compression module registered
+[    1.037406] PPP MPPE Compression module registered
+[    1.037412] NET: Registered PF_PPPOX protocol family
+[    1.037557] VFIO - User Level meta-driver version: 0.3
+[    1.038341] mtu3 11201000.usb: uwk - reg:0x420, version:101
+[    1.038370] mtu3 11201000.usb: supply vbus not found, using dummy regulator
+[    1.038409] mtu3 11201000.usb: dr_mode: 1, drd: auto
+[    1.038416] mtu3 11201000.usb: u2p_dis_msk: 0, u3p_dis_msk: 0
+[    1.038571] mtu3 11201000.usb: usb3-drd: 0
+[    1.039027] mtu3 11201000.usb: xHCI platform device register success...
+[    1.039605] xhci-mtk 11200000.usb: supply vbus not found, using dummy regulator
+[    1.039909] xhci-mtk 11200000.usb: xHCI Host Controller
+[    1.039925] xhci-mtk 11200000.usb: new USB bus registered, assigned bus number 1
+[    1.039978] xhci-mtk 11200000.usb: USB3 root hub has no ports
+[    1.039990] xhci-mtk 11200000.usb: hcc params 0x01400f99 hci version 0x110 quirks 0x0000000000200010
+[    1.040022] xhci-mtk 11200000.usb: irq 251, io mem 0x11200000
+[    1.040345] hub 1-0:1.0: USB hub found
+[    1.040362] hub 1-0:1.0: 1 port detected
+[    1.040871] usbcore: registered new interface driver usb-storage
+[    1.041573] mousedev: PS/2 mouse device common for all mice
+[    1.041924] i2c_dev: i2c /dev entries driver
+[    1.043004] /soc/dsi@14014000: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    1.043041] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58/aux-bus/panel
+[    1.043149] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/dsi@14014000
+[    1.043337] /soc/i2c@11008000/anx7625@58/aux-bus/panel: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    1.044273] /soc/dpi@14015000: Fixed dependency cycle(s) with /soc/i2c@1100f000/it6505dptx@5c
+[    1.044366] /soc/i2c@1100f000/it6505dptx@5c: Fixed dependency cycle(s) with /soc/dpi@14015000
+[    1.046627] mtk-wdt 10007000.watchdog: Watchdog enabled (timeout=31 sec, nowayout=0)
+[    1.046910] device-mapper: ioctl: 4.50.0-ioctl (2025-04-28) initialised: dm-devel@lists.linux.dev
+[    1.048575] cpu cpu0: EM: created perf domain
+[    1.049298] cpu cpu4: EM: created perf domain
+[    1.050318] sdhci: Secure Digital Host Controller Interface driver
+[    1.050329] sdhci: Copyright(c) Pierre Ossman
+[    1.050575] Synopsys Designware Multimedia Card Interface Driver
+[    1.050815] sdhci-pltfm: SDHCI platform and OF driver helper
+[    1.051422] coreboot_table firmware:coreboot: probe with driver coreboot_table failed with error -22
+[    1.051573] hid: raw HID events driver (C) Jiri Kosina
+[    1.051893] usbcore: registered new interface driver usbhid
+[    1.051899] usbhid: USB HID core driver
+[    1.052176] spi_master spi2: will run message pump with realtime priority
+[    1.054543] hw perfevents: enabled with armv8_cortex_a53 PMU driver, 7 (0,8000003f) counters available
+[    1.055409] hw perfevents: enabled with armv8_cortex_a73 PMU driver, 7 (0,8000003f) counters available
+[    1.056199] NET: Registered PF_PACKET protocol family
+[    1.056255] Key type dns_resolver registered
+[    1.060346] registered taskstats version 1
+[    1.060498] Loading compiled-in X.509 certificates
+[    1.063945] Demotion targets for Node 0: null
+[    1.064437] Btrfs loaded, zoned=no, fsverity=no
+[    1.064510] AppArmor: AppArmor sha256 policy hashing enabled
+[    1.075521] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/ovl@14008000
+[    1.075581] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/ovl@14009000
+[    1.075602] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/ovl@1400a000
+[    1.075622] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/rdma@1400b000
+[    1.075642] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/rdma@1400c000
+[    1.075667] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/color@1400e000
+[    1.075687] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/ccorr@1400f000
+[    1.075706] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/aal@14010000
+[    1.075725] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/gamma@14011000
+[    1.075822] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/dsi@14014000
+[    1.075845] mediatek-drm mediatek-drm.13.auto: Adding component match for /soc/dpi@14015000
+[    1.081301] cros-ec-spi spi2.0: Chrome EC device registered
+[    1.083137] /soc/i2c@11008000/anx7625@58: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58/aux-bus/panel
+[    1.083190] /soc/i2c@11008000/anx7625@58/aux-bus/panel: Fixed dependency cycle(s) with /soc/i2c@11008000/anx7625@58
+[    1.155737] platform 14008000.ovl: Adding to iommu group 0
+[    1.155799] platform 14009000.ovl: Adding to iommu group 0
+[    1.155839] platform 1400a000.ovl: Adding to iommu group 0
+[    1.155878] platform 1400b000.rdma: Adding to iommu group 0
+[    1.155915] platform 1400c000.rdma: Adding to iommu group 0
+[    1.156195] mtk-iommu 10205000.iommu: bound 14017000.larb (ops mtk_smi_larb_component_ops)
+[    1.156212] mtk-iommu 10205000.iommu: bound 16010000.larb (ops mtk_smi_larb_component_ops)
+[    1.156220] mtk-iommu 10205000.iommu: bound 1502f000.larb (ops mtk_smi_larb_component_ops)
+[    1.156228] mtk-iommu 10205000.iommu: bound 1a002000.larb (ops mtk_smi_larb_component_ops)
+[    1.156236] mtk-iommu 10205000.iommu: bound 17010000.larb (ops mtk_smi_larb_component_ops)
+[    1.156243] mtk-iommu 10205000.iommu: bound 15021000.larb (ops mtk_smi_larb_component_ops)
+[    1.156250] mtk-iommu 10205000.iommu: bound 1a001000.larb (ops mtk_smi_larb_component_ops)
+[    1.156576] input: cros_ec as /devices/platform/soc/11012000.spi/spi_master/spi2/spi2.0/11012000.spi:cros-ec@0:keyboard-controller/input/input0
+[    1.160697] input: cros_ec_buttons as /devices/platform/soc/11012000.spi/spi_master/spi2/spi2.0/11012000.spi:cros-ec@0:keyboard-controller/input/input1
+[    1.206638] mtk-msdc 11230000.mmc: Final PAD_DS_TUNE: 0x11c14
+[    1.208083] mmc0: Host Software Queue enabled
+[    1.208098] mmc0: new HS400 MMC card at address 0001
+[    1.209123] mmcblk0: mmc0:0001 TX2964 58.3 GiB
+[    1.218124]  mmcblk0: p1 p2 p3 p4
+[    1.219484] mmcblk0boot0: mmc0:0001 TX2964 4.00 MiB
+[    1.223098] mmcblk0boot1: mmc0:0001 TX2964 4.00 MiB
+[    1.226148] mmcblk0rpmb: mmc0:0001 TX2964 4.00 MiB, chardev (238:0)
+[    1.327147] panel-simple-dp-aux aux-4-0058: Detected AUO B116XTN02.3 (0x235c)
+[    1.327837] it6505 3-005c: error endpoint, use default
+[    1.327845] it6505 3-005c: error link frequencies, use default
+[    1.330429] mediatek-drm mediatek-drm.13.auto: bound 14008000.ovl (ops mtk_disp_ovl_component_ops)
+[    1.330465] mediatek-drm mediatek-drm.13.auto: bound 14009000.ovl (ops mtk_disp_ovl_component_ops)
+[    1.330475] mediatek-drm mediatek-drm.13.auto: bound 1400a000.ovl (ops mtk_disp_ovl_component_ops)
+[    1.330484] mediatek-drm mediatek-drm.13.auto: bound 1400b000.rdma (ops mtk_disp_rdma_component_ops)
+[    1.330495] mediatek-drm mediatek-drm.13.auto: bound 1400c000.rdma (ops mtk_disp_rdma_component_ops)
+[    1.330505] mediatek-drm mediatek-drm.13.auto: bound 1400e000.color (ops mtk_disp_color_component_ops)
+[    1.330513] mediatek-drm mediatek-drm.13.auto: bound 1400f000.ccorr (ops mtk_disp_ccorr_component_ops)
+[    1.330522] mediatek-drm mediatek-drm.13.auto: bound 14010000.aal (ops mtk_disp_aal_component_ops)
+[    1.330530] mediatek-drm mediatek-drm.13.auto: bound 14011000.gamma (ops mtk_disp_gamma_component_ops)
+[    1.332019] mediatek-drm mediatek-drm.13.auto: bound 14014000.dsi (ops mtk_dsi_component_ops)
+[    1.421000] mediatek-drm mediatek-drm.13.auto: bound 14015000.dpi (ops mtk_dpi_component_ops)
+[    1.424537] [drm] Initialized mediatek 1.0.0 for mediatek-drm.13.auto on minor 0
+[    1.435171] usb 1-1: new high-speed USB device number 2 using xhci-mtk
+[    1.574610] hub 1-1:1.0: USB hub found
+[    1.574930] hub 1-1:1.0: 4 ports detected
+[    1.717948] Console: switching to colour frame buffer device 170x48
+[    1.734724] mediatek-drm mediatek-drm.13.auto: [drm] fb0: mediatekdrmfb frame buffer device
+[    1.737536] input: volume-buttons as /devices/platform/volume-buttons/input/input2
+[    1.738224] clk: Disabling unused clocks
+[    1.738490] PM: genpd: Disabling unused power domains
+[    1.739093] Freeing unused kernel memory: 1728K
+[    1.739172] Run /init as init process
+[    1.739186]   with arguments:
+[    1.739187]     /init
+[    1.739189]     cros_secure
+[    1.739191]   with environment:
+[    1.739192]     HOME=/
+[    1.739194]     TERM=linux
+[    1.782270] elan_i2c 2-0015: supply vcc not found, using dummy regulator
+[    1.894919] elan_i2c 2-0015: Elan Touchpad: Module ID: 0x00d1, Firmware: 0x0002, Sample: 0x0002, IAP: 0x000e
+[    1.896213] input: Elan Touchpad as /devices/platform/soc/11009000.i2c/i2c-2/2-0015/input/input3
+[    1.901503] elants_i2c 0-0010: supply vcc33 not found, using dummy regulator
+[    1.901623] elants_i2c 0-0010: supply vccio not found, using dummy regulator
+[    1.928270] elants_i2c 0-0010: nothing at this address
+[    1.947862] thermal_sys: No trip points found for thermal-sensor1 id=0
+[    1.948859] thermal_sys: No trip points found for thermal-sensor2 id=0
+[    1.952177] mtk-ccifreq cci: devfreq_add_device: Unable to find governor for the device
+[    1.952269] mtk-ccifreq cci: failed to add devfreq device: -22
+[    1.955586] input: mtk-pmic-keys as /devices/platform/soc/1000d000.pwrap/1000d000.pwrap:pmic/mt6358-keys/input/input4
+[    1.957104] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 273000000, volt: 650000, enabled: 1. New: freq: 273000000, volt: 650000, enabled: 1
+[    1.958229] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 338000000, volt: 687500, enabled: 1. New: freq: 338000000, volt: 687500, enabled: 1
+[    1.959389] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 403000000, volt: 718750, enabled: 1. New: freq: 403000000, volt: 718750, enabled: 1
+[    1.960565] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 463000000, volt: 756250, enabled: 1. New: freq: 463000000, volt: 756250, enabled: 1
+[    1.961779] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 546000000, volt: 800000, enabled: 1. New: freq: 546000000, volt: 800000, enabled: 1
+[    1.963043] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 624000000, volt: 818750, enabled: 1. New: freq: 624000000, volt: 818750, enabled: 1
+[    1.964392] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 689000000, volt: 850000, enabled: 1. New: freq: 689000000, volt: 850000, enabled: 1
+[    1.965768] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 767000000, volt: 868750, enabled: 1. New: freq: 767000000, volt: 868750, enabled: 1
+[    1.967195] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 845000000, volt: 893750, enabled: 1. New: freq: 845000000, volt: 893750, enabled: 1
+[    1.968676] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 871000000, volt: 906250, enabled: 1. New: freq: 871000000, volt: 906250, enabled: 1
+[    1.970198] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 923000000, volt: 931250, enabled: 1. New: freq: 923000000, volt: 931250, enabled: 1
+[    1.971796] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 962000000, volt: 943750, enabled: 1. New: freq: 962000000, volt: 943750, enabled: 1
+[    1.973444] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 1027000000, volt: 975000, enabled: 1. New: freq: 1027000000, volt: 975000, enabled: 1
+[    1.975147] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 1092000000, volt: 1000000, enabled: 1. New: freq: 1092000000, volt: 1000000, enabled: 1
+[    1.976914] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 1144000000, volt: 1025000, enabled: 1. New: freq: 1144000000, volt: 1025000, enabled: 1
+[    1.978753] mtk-ccifreq cci: _opp_is_duplicate: duplicate OPPs detected. Existing: freq: 1196000000, volt: 1050000, enabled: 1. New: freq: 1196000000, volt: 1050000, enabled: 1
+[    1.980655] mtk-ccifreq cci: _of_add_opp_table_v2: no supported OPPs
+[    1.981609] mtk-ccifreq cci: failed to add opp table: -2
+[    1.982554] mtk-ccifreq cci: probe with driver mtk-ccifreq failed with error -2
+[    2.019495] usb 1-1.2: new high-speed USB device number 3 using xhci-mtk
+[    2.274314] usb-storage 1-1.2:1.0: USB Mass Storage device detected
+[    2.278633] scsi host0: usb-storage 1-1.2:1.0
+[    2.351410] usb 1-1.3: new high-speed USB device number 4 using xhci-mtk
+[    2.466846] usbcore: registered new device driver onboard-usb-dev
+[    2.469071] usb 1-1.2: USB disconnect, device number 3
+[    2.526052] usb 1-1.3: USB disconnect, device number 4
+[    2.795912] onboard-usb-dev 1-1: reset high-speed USB device number 2 using xhci-mtk
+[    2.936065] hub 1-1:1.0: USB hub found
+[    2.938248] hub 1-1:1.0: 4 ports detected
+[    2.944740] onboard-usb-dev 11200000.usb:hub@1: supply vdd not found, using dummy regulator
+[    2.946427] hub 1-1:1.0: USB hub found
+[    2.948130] hub 1-1:1.0: 4 ports detected
+[    2.951702] mt6397-rtc mt6358-rtc: registered as rtc0
+[    2.952747] mt6397-rtc mt6358-rtc: setting system clock to 2086-11-26T15:01:40 UTC (3689161300)
+[    3.227357] usb 1-1.2: new high-speed USB device number 5 using xhci-mtk
+[    3.480844] usb-storage 1-1.2:1.0: USB Mass Storage device detected
+[    3.482452] scsi host0: usb-storage 1-1.2:1.0
+[    3.555632] usb 1-1.3: new high-speed USB device number 6 using xhci-mtk
+[    4.514468] scsi 0:0:0:0: Direct-Access     smi      SM2320XT USB     1000 PQ: 0 ANSI: 6
+[    4.522030] sd 0:0:0:0: [sda] 1000215216 512-byte logical blocks: (512 GB/477 GiB)
+[    4.525156] sd 0:0:0:0: [sda] Write Protect is off
+[    4.526242] sd 0:0:0:0: [sda] Mode Sense: 43 00 00 00
+[    4.527133] sd 0:0:0:0: [sda] Write cache: enabled, read cache: enabled, doesn't support DPO or FUA
+[    4.620502]  sda: sda1 sda2 sda3
+[    4.622993] sd 0:0:0:0: [sda] Attached SCSI disk
+[    6.847814] FAT-fs (sda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[    6.848849] vfat filesystem being mounted at /state supports timestamps until 2107-12-31 (0x10391447e)
+[    6.939024] EXT4-fs (mmcblk0p3): mounted filesystem da2a19f6-03dd-408b-898f-4567d55c3ae1 ro without journal. Quota mode: none.
+[    6.963998] BTRFS: device label rootpart devid 1 transid 13980 /dev/mmcblk0p4 (179:4) scanned by mount (345)
+[    6.965753] BTRFS info (device mmcblk0p4): first mount of filesystem a7c66a0c-6668-4735-acf7-be37a51cb64c
+[    6.966693] BTRFS info (device mmcblk0p4): using crc32c (crc32c-lib) checksum algorithm
+[    6.967586] BTRFS warning (device mmcblk0p4 state E): space cache v1 is being deprecated and will be removed in a future release, please use -o space_cache=v2
+[    6.990469] BTRFS info (device mmcblk0p4 state E): enabling ssd optimizations
+[    6.991400] BTRFS info (device mmcblk0p4 state E): disabling log replay at mount time
+[    6.992225] BTRFS info (device mmcblk0p4 state E): turning on async discard
+[    6.993017] BTRFS info (device mmcblk0p4 state E): enabling disk space caching
+[    7.115638] ISO 9660 Extensions: RRIP_1991A
+[    7.593565] FAT-fs (sda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[    7.594415] vfat filesystem being mounted at /state supports timestamps until 2107-12-31 (0x10391447e)
+[   13.023641] mtk-power-controller 10006000.syscon:power-controller: sync_state() pending due to 14012000.dither
+[   32.199358] random: crng init done
+[   47.853643] FAT-fs (sda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[   47.853684] vfat filesystem being mounted at /state supports timestamps until 2107-12-31 (0x10391447e)
+[   54.185618] FAT-fs (sda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[   54.185696] vfat filesystem being mounted at /state supports timestamps until 2107-12-31 (0x10391447e)

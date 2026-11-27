@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+"""perch build | test | write  (see docs/PHASE0.md)"""
+import os
+import sys
+
+sys.dont_write_bytecode = True  # "sudo perch write" must not leave root-owned files in the repo
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from perch.cli import main  # noqa: E402
+
+main()
