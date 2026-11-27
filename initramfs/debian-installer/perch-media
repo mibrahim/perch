@@ -1,0 +1,9 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+# prints the device of every partition whose GPT name is DEBIAN-ISO
+for u in /sys/class/block/*/uevent; do
+	grep -qx 'PARTNAME=DEBIAN-ISO' "$u" 2>/dev/null || continue
+	d=${u%/uevent}
+	echo "/dev/${d##*/}"
+done

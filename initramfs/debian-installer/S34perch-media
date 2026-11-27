@@ -1,0 +1,18 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Added by Perch to the Debian installer's initramfs when the installer ISO lies in a partition of a disk
+# (GPT name DEBIAN-ISO). The installer's media search (cdrom-detect) looks at optical drives, whole disks
+# and USB partitions, never at a partition of an internal disk: this makes it try those that perch-media
+# prints first. When the search script looks different, nothing is changed and the installer asks as usual.
+
+f=${PERCH_CDROM_DETECT:-/var/lib/dpkg/info/cdrom-detect.postinst}
+if [ -f $f ]; then
+	sed -i 's|list-devices usb-partition; list-devices disk|perch-media; list-devices usb-partition; list-devices disk|' $f
+	if grep -q 'perch-media' $f; then
+		logger -t perch "the installer also searches the DEBIAN-ISO partition"
+	else
+		logger -t perch "cdrom-detect has changed: the DEBIAN-ISO partition is not added to its search"
+	fi
+fi

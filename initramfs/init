@@ -17,7 +17,8 @@
 #   perch.shell         open a shell before scanning
 #   perch.handover=X    set by Perch itself when it starts another copy of itself (self-test)
 
-export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+# Stage 2 (PERCH_STAGE=2, started from the PERCH bundle by stage 1) keeps the PATH stage 1 set up.
+[ "$PERCH_STAGE" = 2 ] || export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export LD_LIBRARY_PATH=/lib/aarch64-linux-gnu
 umask 022
 
@@ -32,7 +33,7 @@ early_setup() {
 	mount -t devpts devpts /dev/pts
 	mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null  # list of deferred probes for the log
 }
-[ -n "$PERCH_SOURCE_ONLY" ] || early_setup
+[ -n "$PERCH_SOURCE_ONLY" ] || [ "$PERCH_STAGE" = 2 ] || early_setup  # stage 2: stage 1 did it
 . "${PERCH_LIB:-/lib/perch}/dtb.sh"  # board_compats, dtb_rank, merge_firmware_dtb
 
 RUN=${PERCH_RUN:-/run/perch}
@@ -44,6 +45,16 @@ CMDLINE=$(cat /proc/cmdline)
 uptime_s() { cut -d' ' -f1 /proc/uptime; }
 log() { echo "[$(uptime_s)] $*" >> "$LOG"; }
 
+PF_LOG=$LOG                 # perchfs.sh logs here too
+SYSBLK=${PERCH_SYSBLK:-/sys/class/block}
+. "${PERCH_LIB:-/lib/perch}/perchfs.sh"  # the PERCH bundle: stage 1 loads it, both stages use its helpers
+. "${PERCH_LIB:-/lib/perch}/menu.sh"    # the menu: items, views, settings, model
+for _f in gui selfinstall; do  # optional: a missing file leaves the text menu as it is
+	[ -f "${PERCH_LIB:-/lib/perch}/$_f.sh" ] && . "${PERCH_LIB:-/lib/perch}/$_f.sh"
+done
+
+have_fn() { command -v "$1" >/dev/null 2>&1; }
+
 arg() { # value of perch.<name>=..., or $2
 	for w in $CMDLINE; do
 		case "$w" in "perch.$1="*) echo "${w#*=}"; return;; "perch.$1") echo 1; return;; esac
@@ -51,14 +62,24 @@ arg() { # value of perch.<name>=..., or $2
 	echo "$2"
 }
 
-TIMEOUT=$(arg timeout "")
-DEFAULT=$(arg default 1)
+cmdline_has() { # the command line sets perch.NAME (with or without a value)
+	case " $CMDLINE " in *" perch.$1="*|*" perch.$1 "*) return 0;; esac
+	return 1
+}
+
+CMD_TIMEOUT=$(arg timeout "")  # perch.timeout and perch.default (menu.sh: settings fill in what they leave out)
+CMD_DEFAULT=$(arg default "")
+TIMEOUT=""   # the countdown of the first menu (menu.sh), then the seconds the graphical menu counts
+DEFAULT=""   # the default entry's number (the graphical menu and the countdown choose it)
 WAIT=$(arg wait 10)
 OWN_KPART=$(arg kpart "" | tr 'A-F' 'a-f')
 case "$OWN_KPART" in *%U*) OWN_KPART="";; esac
 HANDOVER=$(arg handover "")
-VIEW=0       # what the menu shows: 0 main, a submenu's number, or "test"
+VIEW=0       # what the menu shows: 0 main, a submenu's number, the More or Settings page, or "test"
 SELF_N=""    # number of the "Perch itself" entry
+ESC=$(printf '\033')
+MNT=${PERCH_MNT:-/mnt}   # where the scanned filesystems are mounted: MNT/PARTITION
+WAIT_SECS=""; DEF_N=""; DEF_NAME=""; HAVE_SYS=0; OFFER_KIND=""; OFFER_LABEL=""; RESCUE_N=""; MORE_ID=0; SET_ID=0
 [ -n "$(arg debug "")" ] && { exec 2>>"$LOG"; set -x; }
 
 log "Perch $VERSION, kernel $KVER"
@@ -80,30 +101,60 @@ add_tty1() {
 out() { for t in $TTYS; do printf '%s\n' "$*" > "/dev/$t" 2>/dev/null; done; }
 outn() { for t in $TTYS; do printf '%s' "$*" > "/dev/$t" 2>/dev/null; done; }
 
-# reads one line from whichever console answers first; sets CHOICE and CHOICE_TTY
-read_choice() { # $1 = timeout seconds or empty
+# The countdown line above the prompt, rewritten in place (save cursor, up one line, clear, restore).
+countdown_show() { # SECS
+	_cs_msg=$(countdown_text "$1")
+	for t in $TTYS; do
+		printf '%s7%s[1A\r%s[K%s%s8' "$ESC" "$ESC" "$ESC" "$_cs_msg" "$ESC" > "/dev/$t" 2>/dev/null
+	done
+}
+
+# The countdown: after SECS seconds the default entry is chosen. A line from a console gets there first.
+countdown() { # SECS
+	_cd_n=$1
+	while [ $_cd_n -gt 0 ]; do
+		sleep 1
+		_cd_n=$((_cd_n - 1))
+		[ $_cd_n -gt 0 ] && countdown_show "$_cd_n"
+	done
+	echo "timeout $DEFAULT" > $RUN/choice
+}
+
+# reads one line from whichever console answers first, or the graphical menu; sets CHOICE and CHOICE_TTY.
+# $1 = countdown seconds or empty. Without the graphical menu the countdown is here; with it, the graphical
+# menu runs the countdown itself (TIMEOUT, DEFAULT). A line that starts with ESC (arrow keys send one) is
+# "pause": the countdown stops and the menu waits for a choice.
+read_choice() {
 	rm -f $RUN/choice
 	mkfifo $RUN/choice
 	# held open for reading and writing: no open() can block here, so no signal can interrupt one
 	exec 3<>$RUN/choice
-	pids=""
-	for t in $TTYS; do
-		# a console that cannot be read stays silent; lines with control bytes (serial noise) are dropped
-		( while read -r line; do
-			case "$line" in *[![:print:]]*) continue;; esac
-			echo "$t $line" > $RUN/choice; break
-		done < "/dev/$t" ) 2>/dev/null &
-		pids="$pids $!"
+	_rc_secs=$1
+	# the graphical menu (when main asked for it) answers on the same FIFO, as "gui KEY" or "gui !failed"
+	if [ -n "$GUI_WANT" ]; then GUI_WANT=""; GUI_UP=1; gui_start $RUN/choice; _rc_secs=""; fi
+	while :; do
+		pids=""
+		for t in $TTYS; do
+			# a console that cannot be read stays silent; lines with control bytes (serial noise) are dropped
+			( while read -r line; do
+				case "$line" in "$ESC"*) echo "$t pause" > $RUN/choice; break;; esac
+				case "$line" in *[![:print:]]*) continue;; esac
+				echo "$t $line" > $RUN/choice; break
+			done < "/dev/$t" ) 2>/dev/null &
+			pids="$pids $!"
+		done
+		if [ -n "$_rc_secs" ]; then
+			( countdown "$_rc_secs" ) 2>/dev/null &
+			pids="$pids $!"
+		fi
+		CHOICE_TTY=""; CHOICE=""
+		# a background job ending (the delayed log save) interrupts read: just read again
+		until read -r CHOICE_TTY CHOICE <&3; do :; done 2>/dev/null
+		kill $pids 2>/dev/null
+		wait $pids 2>/dev/null  # only these: the delayed log save must keep running
+		[ "$CHOICE" = pause ] || break
+		_rc_secs=""  # Esc: no countdown from now on; the readers wait again
 	done
-	if [ -n "$1" ]; then
-		( sleep "$1"; echo "timeout $DEFAULT" > $RUN/choice ) &
-		pids="$pids $!"
-	fi
-	CHOICE_TTY=""; CHOICE=""
-	# a background job ending (the delayed log save) interrupts read: just read again
-	until read -r CHOICE_TTY CHOICE <&3; do :; done 2>/dev/null
-	kill $pids 2>/dev/null
-	wait $pids 2>/dev/null  # only these: the delayed log save must keep running
 	exec 3<&-
 	CHOICE_TTY=${CHOICE_TTY:-console}
 }
@@ -142,35 +193,52 @@ state_close() { sync; state_unmount; rmdir $RUN/state.lock 2>/dev/null; }
 find_own_disk() { # the disk holding the kernel partition Perch was booted from
 	[ -n "$OWN_KPART" ] || return 1
 	[ -n "$OWN_DISK" ] && return 0
-	for s in /sys/class/block/*; do
+	for s in $SYSBLK/*; do
 		[ -e "$s/partition" ] || continue
 		p=${s##*/}
 		if [ "$(partuuid "$p")" = "$OWN_KPART" ]; then
 			OWN_PART=$p
+			OWN_NUM=$(cat "$s/partition")
 			OWN_DISK=$(basename "$(readlink -f "$s/..")")
 		fi
 	done
 	[ -n "$OWN_DISK" ]
 }
 
+partname() { # GPT name of partition $1 (empty when none)
+	sed -n 's/^PARTNAME=//p' "$SYSBLK/$1/uevent" 2>/dev/null | head -n 1
+}
+
+state_dev_find() { # the PERCH partition on our own disk -> STATE_DEV ("" when there is none)
+	STATE_DEV=""
+	for u in $SYSBLK/$OWN_DISK/*/uevent; do
+		grep -q '^PARTNAME=PERCH$' "$u" 2>/dev/null && STATE_DEV=$(basename "$(dirname "$u")")
+	done
+}
+
+# Stage 1 counts the boot; stage 2 (PERCH_STAGE=2) takes the number from stage 1 and counts nothing.
 find_state() {
 	[ -n "$OWN_KPART" ] || return
 	find_own_disk || { log "own kernel partition $OWN_KPART not found"; return; }
-	for u in /sys/class/block/$OWN_DISK/*/uevent; do
-		grep -q '^PARTNAME=PERCH-STATE$' "$u" && STATE_DEV=$(basename "$(dirname "$u")")
-	done
+	state_dev_find
 	if [ -z "$STATE_DEV" ]; then
-		find_installed
+		# Perch's own images name their kernel partition PERCH-KERN*: there a PERCH partition belongs beside
+		# it, so its absence is damage. Any other name is a bare kernel partition ("perch install --try-once").
+		case "$(partname "$OWN_PART")" in
+			PERCH-KERN*) log "no PERCH partition beside $OWN_PART";;
+			*) find_installed;;
+		esac
+	elif [ "$PERCH_STAGE" = 2 ]; then
+		BOOTNO=${PERCH_BOOTNO:-0}
 	elif state_open; then
 		mkdir -p /state/perch/logs
 		n=$(cat /state/perch/bootcount 2>/dev/null)
 		BOOTNO=$(( ${n:-0} + 1 ))
 		echo "$BOOTNO" > /state/perch/bootcount
 		state_close
-		log "state partition /dev/$STATE_DEV (boot $BOOTNO), own disk $OWN_DISK; mounted only to save"
+		log "PERCH partition /dev/$STATE_DEV (boot $BOOTNO), own disk $OWN_DISK; mounted only to save"
 	else
-		log "state partition /dev/$STATE_DEV cannot be mounted: no logs this boot"
-		STATE_DEV=""
+		log "PERCH partition /dev/$STATE_DEV cannot be mounted: no logs this boot"
 	fi
 }
 
@@ -269,10 +337,10 @@ wait_disks() {
 }
 
 disk_desc() { # human readable name for a whole disk
-	d=$1; s=$(cat "/sys/class/block/$d/size" 2>/dev/null)
-	m=$(cat "/sys/class/block/$d/device/model" "/sys/class/block/$d/device/name" 2>/dev/null | head -n1)
+	d=$1; s=$(cat "$SYSBLK/$d/size" 2>/dev/null)
+	m=$(cat "$SYSBLK/$d/device/model" "$SYSBLK/$d/device/name" 2>/dev/null | head -n1)
 	case $d in
-		mmcblk*) t=$(cat "/sys/class/block/$d/device/type" 2>/dev/null); kind="${t:-MMC}";;
+		mmcblk*) t=$(cat "$SYSBLK/$d/device/type" 2>/dev/null); kind="${t:-MMC}";;
 		sd*) kind="USB/SCSI";; vd*) kind="virtio";; nvme*) kind="NVMe";; *) kind="disk";;
 	esac
 	echo "$kind $d ${m:+($m) }$(( ${s:-0} / 2048 )) MiB" | tr -s ' '
@@ -283,12 +351,28 @@ disk_desc() { # human readable name for a whole disk
 NENT=0
 add_entry() { # TITLE KIND KERNEL INITRD DTB ARGS SRC [MENU: ID of the innermost submenu, 0 for none]
 	NENT=$((NENT + 1))
+	_ae_g=$(partname "$7"); _ae_t=$(awk -v m="$MNT/$7" '$1 == m { print $3; exit }' $RUN/uuids 2>/dev/null)
+	# the item this entry belongs to (menu.sh): an installer ISO's filesystem, or the root of a system;
+	# the hidden kinds (kernel partitions, Perch itself) belong to none
+	_ae_k=""; _ae_rp=$7
+	case $2 in kpart|self) ;; *)
+		if [ "$_ae_t" = iso9660 ]; then _ae_k="inst:$7"
+		else _ae_rp=$(root_of "$7" "$6"); _ae_k="sys:$_ae_rp"; fi;;
+	esac
+	_ae_drv=$(drive_of "$_ae_rp")
+	[ "$_ae_k" = "inst:$7" ] && [ "$_ae_g" = DEBIAN-ISO ] && _ae_drv=builtin  # the bundled ISO: never in a drive group
+	_ae_id=""; [ -n "$_ae_k" ] && _ae_id=$(partuuid "$_ae_rp")
+	_ae_num=$(cat "$SYSBLK/$_ae_rp/partition" 2>/dev/null)
+	_ae_short=${1%  \[*}  # the title without "[where]"
 	{
 		printf 'TITLE=%s\n' "'$(echo "$1" | sed "s/'/'\\\\''/g")'"
 		printf 'KIND=%s\nKERNEL=%s\nINITRD=%s\nDTB=%s\n' "'$2'" "'$3'" "'$4'" "'$5'"
 		printf 'ARGS=%s\n' "'$(echo "$6" | sed "s/'/'\\\\''/g")'"
 		printf 'SRC=%s\n' "'$7'"
 		printf 'MENU=%s\n' "${8:-0}"
+		printf 'GPTNAME=%s\nFSTYPE=%s\n' "'$_ae_g'" "'$_ae_t'"  # the partition's GPT name and filesystem type
+		printf 'SHORT=%s\n' "'$(echo "$_ae_short" | sed "s/'/'\\\\''/g")'"
+		printf 'KEY=%s\nDRV=%s\nROOTP=%s\nROOTID=%s\nPNUM=%s\n' "'$_ae_k'" "'$_ae_drv'" "'$_ae_rp'" "'${_ae_id:--}'" "'$_ae_num'"
 	} > "$RUN/e/$NENT"
 	log "entry $NENT: $1 | $2 $3 initrd=$4 dtb=$5 args=$6"
 }
@@ -355,12 +439,12 @@ root_mount_for() { # ARGS
 		root=PARTUUID=*)
 			_rm_pu=$(echo "${_rm_w#root=PARTUUID=}" | tr 'A-F' 'a-f')
 			while read -r _rm_m _rm_u _rm_t; do
-				[ "$(partuuid "${_rm_m#/mnt/}")" = "$_rm_pu" ] && { echo "$_rm_m"; return; }
+				[ "$(partuuid "${_rm_m##*/}")" = "$_rm_pu" ] && { echo "$_rm_m"; return; }
 			done < $RUN/uuids
 			return;;
 		root=/dev/*)
 			_rm_p=${_rm_w#root=/dev/}
-			awk -v m="/mnt/$_rm_p" '$1 == m { print $1; exit }' $RUN/uuids
+			awk -v m="$MNT/$_rm_p" '$1 == m { print $1; exit }' $RUN/uuids
 			return;;
 		esac
 	done
@@ -381,8 +465,9 @@ grub_dtb() { # PART MOUNT KERNEL-FILE ARGS
 	return 0
 }
 
-partuuid() { # sysfs has it from Linux 6.1x on; Debian's 6.12 needs blkid
-	u=$(sed -n 's/^PARTUUID=//p' "/sys/class/block/$1/uevent")
+partuuid() { # sysfs has it from Linux 6.1x on; else the scan's cache ($RUN/parts, one blkid per partition), else blkid
+	u=$(sed -n 's/^PARTUUID=//p' "$SYSBLK/$1/uevent" 2>/dev/null)
+	[ -n "$u" ] || u=$(awk -v p="$1" '$1 == p && $2 != "-" { print $2; exit }' $RUN/parts 2>/dev/null)
 	[ -n "$u" ] || u=$(blkid -s PARTUUID -o value "/dev/$1" 2>/dev/null)
 	echo "$u" | tr 'A-F' 'a-f'
 }
@@ -421,10 +506,9 @@ menu_of_path() { # WHERE PATH: sets MENU_ID to the innermost submenu of PATH (gr
 		id=$(submenu_id "$parent" "$1" "$name") || {
 			NMENU=$((NMENU + 1)); id=$NMENU
 			printf '%s\t%s\t%s\t%s\n' "$id" "$parent" "$1" "$name" >> $RUN/menus
-			# also kept in variables, with the count of entries beneath: drawing the menu reads no file
-			eval "MP_$id=\$parent MW_$id=\$1 MN_$id=\$name MC_$id=0"
+			# also kept in variables: drawing the menu reads no file
+			eval "MP_$id=\$parent MW_$id=\$1 MN_$id=\$name"
 		}
-		eval "MC_$id=\$((MC_$id + 1))"  # the entry being added lies beneath every submenu of its path
 		parent=$id
 	done
 	MENU_ID=$parent
@@ -466,7 +550,7 @@ root_part_for() { # PART MOUNT
 				$1 !~ /^#/ && $2 == "/boot" { s = $1; gsub(/"/, "", s)
 					if (s == u || tolower(s) == tolower(p) || (l != "LABEL=" && s == l) || s == d) found = 1 }
 				END { exit !found }' "$m2/etc/fstab"; then
-				echo "${m2#/mnt/}"; return
+				echo "${m2##*/}"; return
 			fi
 		done < $RUN/uuids
 	fi
@@ -476,7 +560,7 @@ root_part_for() { # PART MOUNT
 scan_plain() { # PART MOUNT: /boot/vmlinuz-*, Image-* (+ initrd.img-*), newest name first
 	p=$1; m=$2
 	for dir in "$m/boot" "$m"; do
-		ls "$dir" 2>/dev/null | grep -E '^(vmlinuz|Image|vmlinux)-[0-9]' | grep -v '\.kpart' | sort -r |
+		ls "$dir" 2>/dev/null | grep -E '^(vmlinuz|Image|vmlinux)-[0-9]' | grep -v '\.kpart' | sort -V -r |
 		while read -r f; do
 			v=${f#*-}
 			i=""; for c in "initrd.img-$v" "initrd-$v" "initramfs-$v.img"; do
@@ -496,7 +580,7 @@ scan_plain() { # PART MOUNT: /boot/vmlinuz-*, Image-* (+ initrd.img-*), newest n
 	while IFS='|' read -r f k i v; do
 		d=$(target_dtb "$m" "$v")
 		# a separate /boot has no usr/lib: look for the DTB in the root filesystem too
-		[ -z "$d" ] && [ "$rp" != "$p" ] && d=$(target_dtb "/mnt/$rp" "$v")
+		[ -z "$d" ] && [ "$rp" != "$p" ] && d=$(target_dtb "$MNT/$rp" "$v")
 		add_entry "$f  [$where]" file "$k" "$i" "$d" "$(default_args "$rp")" "$p"
 	done < $RUN/plain.lst
 	[ $found = 1 ]
@@ -677,10 +761,11 @@ scan() {
 	NENT=0; SELF_N=""; rm -f $RUN/e/*
 	NMENU=0; : > $RUN/menus; VIEW=0
 	: > $RUN/uuids
+	: > $RUN/parts
 	: > $RUN/disks
 	# pass 1: mount every filesystem read-only, note kernel partitions
 	isodisks=" "
-	for s in /sys/class/block/*; do
+	for s in $SYSBLK/*; do
 		p=${s##*/}
 		case $p in loop*|ram*|zram*|dm-*|mtdblock*|*boot[0-9]|*rpmb) continue;; esac
 		if [ -e "$s/partition" ]; then
@@ -696,24 +781,25 @@ scan() {
 			fi
 		fi
 		[ "$p" = "$OWN_PART" ] && continue
-		grep -q '^PARTNAME=PERCH-STATE$' "$s/uevent" 2>/dev/null && continue
+		grep -q '^PARTNAME=PERCH$' "$s/uevent" 2>/dev/null && continue  # Perch's own partition: never scanned
 		if [ "$(head -c 8 "/dev/$p" 2>/dev/null)" = "CHROMEOS" ]; then
 			echo "$p" >> $RUN/kparts; continue
 		fi
 		t=$(blkid -s TYPE -o value "/dev/$p" 2>/dev/null)
 		u=$(blkid -s UUID -o value "/dev/$p" 2>/dev/null)
+		echo "$p $(blkid -s PARTUUID -o value "/dev/$p" 2>/dev/null)" >> $RUN/parts  # for partuuid(): once per partition
 		case $t in
 			ext4|ext3) o=ro,noload;; ext2|vfat|iso9660) o=ro;; btrfs) o=ro,rescue=nologreplay;;
 			*) continue;;
 		esac
-		mkdir -p "/mnt/$p"
-		if mount -t "$t" -o "$o" "/dev/$p" "/mnt/$p" 2>>"$LOG"; then
-			echo "/mnt/$p ${u:--} $t" >> $RUN/uuids
-		else log "mount $p ($t) failed"; rmdir "/mnt/$p"; fi
+		mkdir -p "$MNT/$p"
+		if mount -t "$t" -o "$o" "/dev/$p" "$MNT/$p" 2>>"$LOG"; then
+			echo "$MNT/$p ${u:--} $t" >> $RUN/uuids
+		else log "mount $p ($t) failed"; rmdir "$MNT/$p"; fi
 	done
 	# pass 2: boot entries from each filesystem; grub.cfg first, plain kernels otherwise
 	while read -r m u t; do
-		p=${m#/mnt/}
+		p=${m##*/}
 		where="$p, grub"
 		if [ "$t" = iso9660 ]; then
 			label=$(blkid -s LABEL -o value "/dev/$p" 2>/dev/null)
@@ -734,6 +820,7 @@ scan() {
 			"$(echo "$CMDLINE" | sed 's/ *perch\.handover=[^ ]*//g')" "$OWN_PART"
 		SELF_N=$NENT
 	fi
+	group_items  # the items of the menu, the defaults and the countdown (menu.sh)
 }
 
 # ------------------------------------------------------------------ boot
@@ -744,7 +831,7 @@ release_all() {
 	# a save that the kill interrupted leaves its lock and mount behind
 	if [ -d $RUN/state.lock ]; then state_unmount; rmdir $RUN/state.lock; fi
 	save_log
-	for m in /mnt/*; do is_mounted "$m" && umount "$m" 2>/dev/null; done
+	for m in $MNT/*; do is_mounted "$m" && umount "$m" 2>/dev/null; done
 }
 
 # Device tree for the next kernel: sets DTB_PASS, DTB_HOW and DTB_WHY (why this one). Default, the first
@@ -886,6 +973,28 @@ verbose_args() { # ARGS
 	esac
 }
 
+# The Wi-Fi SDIO node (kappa: /soc/mmc@11240000) in the tree handed over: okay (no status, or okay), disabled or
+# absent (no such node, or no tree at all). Needs fdtget.
+wifi_status() { # DTB
+	[ -n "$1" ] && [ -f "$1" ] || { echo absent; return; }
+	fdtget -l "$1" /soc 2>/dev/null | grep -qx 'mmc@11240000' || { echo absent; return; }
+	case $(fdtget -t s "$1" /soc/mmc@11240000 status 2>/dev/null) in disabled) echo disabled;; *) echo okay;; esac
+}
+
+# The Debian installer from a DEBIAN-ISO partition does not find that partition by itself when it is on
+# an internal disk: Perch's few files are appended to its initramfs (the kernel unpacks both).
+add_installer_overlay() { # changes INITRD
+	_ov=${PERCH_BUNDLE:-/etc/perch}/di-overlay.gz
+	[ -f "$_ov" ] || _ov=/etc/perch/di-overlay.gz
+	[ -n "$INITRD" ] && [ -f "$INITRD" ] && [ -f "$_ov" ] || return 0
+	if cat "$INITRD" "$_ov" > $RUN/installer.initrd 2>>"$LOG"; then
+		INITRD=$RUN/installer.initrd
+		log "installer: Perch's media search added to the initramfs"
+	else
+		log "installer: could not add Perch's media search to the initramfs"
+	fi
+}
+
 boot_entry() { # N FLAGS (see the menu)
 	. "$RUN/e/$1"
 	flags=$2
@@ -895,7 +1004,10 @@ boot_entry() { # N FLAGS (see the menu)
 	fi
 	[ "$KIND" = self ] && ARGS="$ARGS perch.handover=${flags:-default}"
 	unpack_kernel || { out "Could not unpack the kernel (see $LOG)."; return 1; }
+	[ "$GPTNAME" = DEBIAN-ISO ] && add_installer_overlay
 	choose_dtb "$flags"
+	_ws=$(wifi_status "$DTB_PASS"); log "wifi node status in handed-over tree: $_ws"
+	out "wifi node status in handed-over tree: $_ws"
 	case "$flags" in *e*)
 		out "Command line (empty line keeps it):"; out "  $ARGS"; outn "> "
 		read_choice ""; [ -n "$CHOICE" ] && ARGS=$CHOICE;;
@@ -933,9 +1045,11 @@ boot_entry() { # N FLAGS (see the menu)
 	log "kexec loaded, menu-to-kexec at $(uptime_s) s"
 	log "handover: jumping now, variant '${flags:-default}'"
 	out "kexec: loaded, jumping to the new kernel"
+	case "$KEY" in sys:*) remember_last "$ROOTID";; esac  # the next default: the system started last
 	release_all  # saves the log, then nothing stays mounted
 	case "$flags" in *[cu]*) clean_shutdown "$flags";; esac
 	sync
+	have_fn console_check && console_check  # the console is in text mode, whatever the graphics did
 	kexec -e >> "$LOG" 2>&1
 	out "kexec -e returned: $(tail -n 1 "$LOG")"
 	return 1
@@ -978,156 +1092,124 @@ rescue_shell() {
 	( exec setsid -c sh -l < "/dev/$1" > "/dev/$1" 2>&1 )
 }
 
-info() {
-	out ""
-	out "== Perch $VERSION / kernel $KVER / board $(board_compat)"
-	out "modules: $(grep -c . /proc/modules) loaded; failed: $(grep -c 'insmod .* failed' "$LOG")"
-	out "display: $(ls /sys/class/drm 2>/dev/null | tr '\n' ' ')  fb: $(ls /dev/fb* 2>/dev/null | tr '\n' ' ')"
-	out "input:   $(cat /sys/class/input/*/name 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
-	out "disks:"; while read -r l; do out "  $l"; done < $RUN/disks
-	out "kernel messages (warnings and errors):"
-	dmesg -r 2>/dev/null | grep -E '^<[0-3]>' | tail -n 12 | sed 's/^<.>//' | while read -r l; do out "  $l"; done
-	out ""
+# ------------------------------------------------------------------ main
+# n: install_perch (install, reinstall) or update_perch (update), from selfinstall.sh; only when offered (OFFER_KIND)
+install_choice() {
+	[ -n "$OFFER_KIND" ] || { out "Unknown choice '$CHOICE'."; return; }
+	if [ "$OFFER_KIND" = update ]; then
+		if have_fn update_perch; then update_perch; else out "Unknown choice '$CHOICE'."; fi
+	elif have_fn install_perch; then install_perch
+	else out "Unknown choice '$CHOICE'."; fi
 }
 
-# The views: VIEW is 0 (main), the ID of a submenu, or "test". Every listing is in scan order.
-# A submenu's parent, location and name: read_menu sets M_PARENT M_WHERE M_NAME.
-read_menu() { # ID; returns 1 when there is no such submenu
-	case "$1" in ""|0|*[!0-9]*) return 1;; esac
-	[ "$1" -le $NMENU ] || return 1
-	eval "M_PARENT=\$MP_$1 M_WHERE=\$MW_$1 M_NAME=\$MN_$1"
+have_gui() { # the graphical menu may be used for this choice
+	[ -z "$GUI_OFF" ] && have_fn gui_available && gui_available
 }
 
-child_of() { # MENU VIEW: sets CHILD to the submenu directly in VIEW that encloses MENU
-	cc=$1; CHILD=""
-	while read_menu "$cc"; do
-		if [ "$M_PARENT" = "$2" ]; then CHILD=$cc; return 0; fi
-		cc=$M_PARENT
-	done
-	return 1
+gui_begin() { # the text menu and the answers leave tty1 to the graphics
+	TTYS_ALL=$TTYS; _gb=""
+	for t in $TTYS; do [ "$t" = tty1 ] || _gb="$_gb $t"; done
+	TTYS=$_gb
 }
 
-sub_line() { # SUB: "mID) NAME >  (K entries)  [WHERE]"
-	read_menu "$1"
-	eval "n_under=\$MC_$1"
-	out "  m$1) $M_NAME >  ($n_under entries)  [$M_WHERE]"
-}
-
-# the entries and submenus directly in VIEW (Perch itself excluded); a submenu is listed where its first entry is
-list_items() { # VIEW
-	SHOWN=" "; k=1
-	while [ $k -le $NENT ]; do
-		. "$RUN/e/$k"
-		if [ "$k" != "$SELF_N" ]; then
-			if [ "$MENU" = "$1" ]; then
-				out "  $k) $TITLE"
-			elif child_of "$MENU" "$1"; then
-				case "$SHOWN" in *" $CHILD "*) ;; *) SHOWN="$SHOWN$CHILD "; sub_line "$CHILD";; esac
-			fi
-		fi
-		k=$((k + 1))
-	done
-}
-
-menu() {
-	out ""
-	case "$VIEW" in
-	0)
-		out "=============================================================="
-		out " Perch $VERSION  -  kernel $KVER  -  $(board_compat)  -  up $(uptime_s) s"
-		out "=============================================================="
-		[ -n "$HANDOVER" ] && out "  THIS PERCH WAS STARTED BY KEXEC (variant: $HANDOVER): the handover worked."
-		while read -r l; do out "  disk: $l"; done < $RUN/disks
-		if [ $INSTALLED = 1 ]; then
-			flags=$(kpart_attrs "$OWN_PART")
-			out "  Perch is installed in $OWN_DISK partition $OWN_NUM ($flags)."
-			case "$flags" in *"tries 0, successful 0"*)
-				case "$flags" in
-					"priority 0,"*) out "  It is out of the boot order: the next power-on starts the previous system.";;
-					*) out "  Trial boot: the next power-on starts the previous system again unless you choose k.";;
-				esac;;
-			esac
-		fi
-		out ""
-		nreal=$NENT; [ -n "$SELF_N" ] && nreal=$((NENT - 1))
-		list_items 0
-		[ "$nreal" = 0 ] && out "  No bootable systems found."
-		out ""
-		out "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off   t) test options"
-		[ $INSTALLED = 1 ] && out "  k) keep Perch (start it at every power-on)   u) take Perch out of the boot order"
-		[ -n "$TIMEOUT" ] && out "  Booting $DEFAULT in $TIMEOUT s unless you choose."
-		;;
-	test)
-		out "  == test options =="
-		out "  Letters after a number change how it starts (e.g. 1c, 2wv):"
-		out "    w firmware's device tree   d own tree unchanged   e edit command line   v verbose kernel"
-		out "    b Debian's device tree     o unchanged tree of Perch's kernel (test images)"
-		out "    c clean shutdown first     u clean + display driver off     s kexec_file_load"
-		if [ -n "$SELF_N" ]; then . "$RUN/e/$SELF_N"; out "  $SELF_N) $TITLE"; fi
-		[ $INSTALLED = 0 ] && [ -n "$SELF_N" ] && out "  k) handover self-test: Perch starts itself (letters work too, e.g. kcu)"
-		out "  0) back"
-		;;
-	*)
-		read_menu "$VIEW"
-		out "  == $M_NAME ==  [$M_WHERE]"
-		list_items "$VIEW"
-		out "  0) back"
-		out ""
-		out "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off"
-		;;
-	esac
-	outn "Choose: "
-}
-
-# Moves between the views: "mID" opens submenu ID, "0" goes back to its parent (or stays in main), "t" opens
-# the test options. Returns 1 for any other choice, which is left to main.
-change_view() { # CHOICE
-	case "$1" in
-		0) if [ "$VIEW" = test ]; then VIEW=0; else read_menu "$VIEW" && VIEW=$M_PARENT; fi;;
-		t|T) VIEW=test;;
-		[mM]*)
-			id=${1#?}
-			case "$id" in ""|*[!0-9]*) out "Unknown choice '$1'."; return 0;; esac
-			if [ "$id" -ge 1 ] && [ "$id" -le $NMENU ]; then VIEW=$id; else out "Unknown choice '$1'."; fi;;
-		*) return 1;;
-	esac
+gui_leave() { # the graphics stop (gui_stop gives the screen back); the consoles are restored
+	if [ -n "$GUI_UP" ]; then GUI_UP=""; gui_stop; fi
+	if [ -n "$TTYS_ALL" ]; then TTYS=$TTYS_ALL; TTYS_ALL=""; fi
 	return 0
 }
 
-# ------------------------------------------------------------------ main
+answer_tty() { # the console a rescue shell uses: the answering one, or the last console for gui and timeout
+	case $CHOICE_TTY in gui|timeout|console) echo "${TTYS##* }";; *) echo "$CHOICE_TTY";; esac
+}
+
+# Stage 1: the PERCH bundle is loaded and checked and stage 2 starts from it (exec: this does not return
+# then). Returns when the bundle is not used: PERCH_FALLBACK says why and the text menu goes on here.
+start_bundle() {
+	[ "$INSTALLED" = 1 ] && return 0
+	if [ "$(arg fallback 0)" != 0 ]; then
+		PERCH_FALLBACK="forced by perch.fallback"; log "Perch bundle not used: forced by perch.fallback"
+		return 0
+	fi
+	if [ -z "$STATE_DEV" ]; then
+		PERCH_FALLBACK="no PERCH partition"; log "Perch bundle not used: no PERCH partition"
+		return 0
+	fi
+	if ! pf_load "/dev/$STATE_DEV"; then
+		PERCH_FALLBACK=$PF_REASON
+		return 0
+	fi
+	log "starting stage 2 from bundle $PF_CURRENT"
+	PERCH_STAGE=2; PERCH_BUNDLE=$PF_BUNDLE; PERCH_LIB=$PF_BUNDLE/lib; PERCH_TREES=$PF_BUNDLE/trees
+	PERCH_BOOTNO=$BOOTNO; PATH=$PF_BUNDLE/sbin:$PF_BUNDLE/bin:$PATH
+	export PERCH_STAGE PERCH_BUNDLE PERCH_LIB PERCH_TREES PERCH_BOOTNO PATH
+	exec ash "$PF_BUNDLE/perch.sh"
+	PERCH_FALLBACK="stage 2 did not start"; log "Perch bundle not used: stage 2 did not start"
+	return 0
+}
+
 main() {
-	for t in $TTYS; do printf '\nPerch %s starting (kernel %s)\n' "$VERSION" "$KVER" > "/dev/$t"; done
-	load_modules
-	out "Perch: modules loaded, waiting for disks ..."
-	wait_disks
+	if [ "$PERCH_STAGE" = 2 ]; then
+		log "stage 2 from bundle $PERCH_BUNDLE"
+		out "Perch: stage 2, from the PERCH partition's bundle"
+	else
+		for t in $TTYS; do printf '\nPerch %s starting (kernel %s)\n' "$VERSION" "$KVER" > "/dev/$t"; done
+		load_modules
+		out "Perch: modules loaded, waiting for disks ..."
+		wait_disks
+	fi
 	add_tty1
 	find_state
+	[ "$PERCH_STAGE" = 2 ] || start_bundle
 	[ -n "$HANDOVER" ] && log "started by kexec from Perch, variant '$HANDOVER'"
 	[ -n "$(arg shell "")" ] && rescue_shell "${TTYS##* }"
 	scan
 	log "menu ready at $(uptime_s) s, $NENT entries"
+	# a self-installed Perch (its own disk has a PERCH partition, and it is not on USB) is proven good now
+	if [ -n "$STATE_DEV" ] && [ $INSTALLED = 0 ] && [ -n "$OWN_NUM" ]; then
+		case "$(readlink -f "$SYSBLK/$OWN_DISK" 2>/dev/null)" in
+			*/usb*) ;;
+			*) pf_mark_successful "$OWN_DISK" "$OWN_NUM" "$(kpart_attrs "$OWN_PART")";;
+		esac
+	fi
 	save_log
 	# keep kernel warnings and errors on the screen, but stop routine messages overwriting the menu
 	dmesg -n 4
 	( sleep 40; save_log ) &  # again later, with whatever probed late
 	LATE_SAVE=$!
 
+	countdown_start  # the countdown of the first menu: an installed system is the default (menu.sh)
 	while :; do
+		if have_gui; then  # the graphical menu answers; serial consoles still take the text menu
+			[ -s $RUN/model ] || menu_model > $RUN/model  # built once per scan and settings change
+			gui_begin
+			GUI_WANT=1
+		fi
 		menu
+		DEFAULT=$DEF_N
 		read_choice "$TIMEOUT"
 		TIMEOUT=""   # the countdown runs once
+		gui_leave
 		log "choice '$CHOICE' from $CHOICE_TTY"
+		case "$CHOICE_TTY:$CHOICE" in
+			"gui:!failed") GUI_OFF=1; log "graphical menu failed: text menu from now on"; continue;;
+			"gui:t"|"gui:T") GUI_OFF=1;;  # the text menu for the rest of this boot
+		esac
 		if [ $INSTALLED = 0 ] && [ -n "$SELF_N" ]; then  # "k" is the self-test entry by another name
 			case "$CHOICE" in [kK]|[kK][dwevcusotb]*) CHOICE=$SELF_N${CHOICE#?};; esac
 		fi
 		change_view "$CHOICE" && continue
 		case "$CHOICE" in
-			s|S) rescue_shell "$CHOICE_TTY";;
-			r|R) for m in /mnt/*; do is_mounted "$m" && umount "$m"; done; scan;;
+			s|S) rescue_shell "$(answer_tty)";;
+			r|R) for m in $MNT/*; do is_mounted "$m" && umount "$m"; done; scan;;
+			d|D) if [ -n "$RESCUE_N" ]; then boot_entry "$RESCUE_N" "" || { out "Boot failed; back to the menu."; save_log; }
+				else out "Unknown choice '$CHOICE'."; fi;;
+			x|X) GUI_OFF=1; out "The text menu stays from now on.";;
+			c[0-9]*|f[0-9]*) setting_choice "$CHOICE";;
 			i|I) info; outn "Press Enter to return to the menu."; read_choice "";;
 			"") ;;
 			k|K) if [ $INSTALLED = 1 ]; then keep_perch; else out "Unknown choice '$CHOICE'."; fi;;
 			u|U) if [ $INSTALLED = 1 ]; then remove_perch; else out "Unknown choice '$CHOICE'."; fi;;
+			n|N) install_choice;;
 			b|B) release_all; reboot -f;;
 			p|P) release_all; poweroff -f;;
 			*)

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Added by Perch to the Debian installer (/lib/partman/finish.d/99perch-media): mounts the installation
+# media again that /lib/partman/init.d/00perch-media unmounted for partitioning.
+
+note=${PERCH_MEDIA_NOTE:-/var/run/perch-media}
+[ -s "$note" ] || exit 0
+dev=$(cat "$note")
+i=0
+while [ $i -lt 20 ]; do
+	if mount -t iso9660 -o ro,exec "$dev" /cdrom; then
+		rm -f "$note"
+		logger -t perch "installation media $dev mounted again"
+		exit 0
+	fi
+	i=$((i + 1))
+	sleep 1  # the partition devices come back after the new table is read
+done
+logger -t perch "could not mount the installation media $dev again"
+exit 0

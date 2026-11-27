@@ -7,7 +7,8 @@ The fake laptop (QEMU "virt", cortex-a53, virtio-gpu, USB keyboard and tablet, u
   disk 2: the ISO as a raw disk, like a stick written with dd,
   disk 3: an empty 32 GiB disk (plays the internal drive).
 With an image built by "perch build --iso" there is no disk 2: the image, ISO included, is one USB
-disk (usb-storage), like the test SSD on a real Chromebook.
+disk (usb-storage), like the test SSD on a real Chromebook. The ISO is then partition 3, named
+DEBIAN-ISO (it was PERCH-ISO); this module only needs the image and the ISO file, not the names.
 Perch is started with -kernel/-initrd from its signed kpart (no firmware emulation). The first menu
 entry matching --entry is chosen over the serial console. Screenshots of the virtual screen are taken
 through QMP: the Perch menu, then one every --every seconds while the installer boots.

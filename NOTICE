@@ -10,4 +10,12 @@ they use (glibc, libblkid, liblz4, xxHash, zlib, Xen). "out/perch-<board>.json" 
 package versions. The default kernel for the kukui boards is not Debian's: it is hexdump0815's
 build of Linux 6.18 for MediaTek Chromebooks (GPL-2.0, sources and configuration at
 https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel), downloaded from that
-project's releases and checked against a pinned SHA256. The boot menu will include LVGL (MIT).
+project's releases and checked against a pinned SHA256.
+
+The graphical boot menu (menu/) is built on LVGL 9.6.0 (MIT license, Copyright LVGL Kft),
+vendored in menu/lvgl/ with its licence files and linked statically into "perch-gui"; no other
+library is linked into it. See menu/README.md.
+
+The standard image also carries, unchanged, the Debian 13.8.0 arm64 network installer ISO
+(downloaded from Debian or copied from your own download and checked against a pinned SHA256);
+its software is under its own licenses.

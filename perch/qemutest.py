@@ -18,8 +18,8 @@ Two more scenarios leave the stick out: "perch install --try-once" puts Perch in
 this disk (as on a Chromebook with Linux on its internal disk), Perch boots from there, and "keep"
 (k) or "remove" (u) is chosen in its menu; the disk is checked afterwards.
 
-The target init prints a marker with its command line, reads Perch's log from the state
-partition, and powers off."""
+The target init prints a marker with its command line, reads Perch's log from the FAT partition
+named PERCH, and powers off."""
 
 import contextlib
 import io
@@ -38,7 +38,7 @@ from . import cpio, fdt, image, install, kmod
 from .build import REPO
 from .debs import log
 
-TARGET_FORMAT = 7  # bump when the fake target disk's layout changes
+TARGET_FORMAT = 8  # bump when the fake target disk's layout changes
 LINUX_FS_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 
 TARGET_INIT = r"""#!/bin/busybox sh
@@ -54,12 +54,12 @@ dt=/proc/device-tree
 echo "PERCH-FDT reserved=[$(ls $dt/reserved-memory 2>/dev/null | tr '\n' ' ')] firmware=[$(ls $dt/firmware 2>/dev/null | tr '\n' ' ')]"
 sleep 1
 for u in /sys/class/block/*/uevent; do
-  if grep -q '^PARTNAME=PERCH-STATE$' $u; then
+  if grep -q '^PARTNAME=PERCH$' $u; then
     d=$(basename $(dirname $u))
     if mount -t vfat -o ro /dev/$d /state; then
       n=$(cat /state/perch/bootcount 2>/dev/null)
-      echo "PERCH-STATE bootcount=$n files=$(ls /state/perch/logs | tr '\n' ' ')"
-      grep -E 'menu ready|kexec loaded|modules:|kpart FIT|handover:' /state/perch/last.log | sed 's/^/PERCH-STATE-LOG /'
+      echo "PERCH-LOG bootcount=$n files=$(ls /state/perch/logs | tr '\n' ' ')"
+      grep -E 'menu ready|kexec loaded|modules:|kpart FIT|handover:' /state/perch/last.log | sed 's/^/PERCH-LOG-LINE /'
       umount /state
     fi
   fi
@@ -316,8 +316,9 @@ def make_firmware_dtb(work):
 
 
 def state_is_clean(disk):
-    """False when the FAT state partition of a Perch disk is marked as not properly unmounted."""
-    part = [p for p in image.read_gpt(disk)["parts"] if p["name"] == "PERCH-STATE"][0]
+    """False when the FAT log partition (named PERCH) of a Perch disk is marked as not properly
+    unmounted."""
+    part = [p for p in image.read_gpt(disk)["parts"] if p["name"] == "PERCH"][0]
     with open(disk, "rb") as f:
         f.seek(part["start"] * 512)
         boot = f.read(512)
@@ -376,15 +377,20 @@ class Console:
 
 # ---------------------------------------------------------------- Perch's text menu
 #
-# Every view ends with the prompt "Choose: ". Entries are "  N) TITLE" with numbers global to the
-# menu; a submenu is "  mID) NAME >  (K entries)  [WHERE]", and typing mID opens it (its header
-# "  == NAME ==  [WHERE]", its entries and submenus, "  0) back"). "t" opens the test view, which
-# lists "Perch itself" and the handover self-test.
+# Every view ends with the prompt "Choose: ". Entries are "  N) NAME" with numbers global to the menu.
+# The main view lists one item per system or installer, "  N) NAME   (mK: more)"; "mK" opens its submenu,
+# whose own submenus are rows "  mJ) NAME >". "m" opens More; there "t" opens the test options (with the
+# self-test) and "i" the Information screen (kernel partitions and "Perch itself" with their numbers),
+# which ends with "Press Enter to return to the menu." instead of the prompt. "0" goes back one view.
 
 MENU_PROMPT = "Choose: "
 MENU_ENTRY = re.compile(r"^  ([1-9][0-9]*)\) (.*?)\r?$", re.M)
-MENU_SUBMENU = re.compile(r"^  (m[0-9]+)\) .*? >  \([0-9]+ entr(?:y|ies)\)", re.M)
+# the keys that open a further view, as a line "  KEY) ..." or as an item's "(mK: more)"
+MENU_OPEN = re.compile(r"^  (m[0-9]*|i|t)\) |\((m[0-9]+): more\)", re.M)
+MENU_INFO_END = "Press Enter to return to the menu."
+MENU_MORE_KEY = "m"
 MENU_TEST_KEY = "t"
+MENU_INFO_KEY = "i"
 MENU_MAX_DEPTH = 8
 # Perch opens the serial port for reading only after it has printed the prompt, and a closed port
 # drops what arrives: wait this long after a prompt before typing.
@@ -408,27 +414,55 @@ def menu_command(con, command, pos, timeout=60):
     return con.buf[pos:m.end()], m.end()
 
 
-def _walk(con, view, pos, timeout, found, top, depth):
-    found.extend((n, t.strip()) for n, t in MENU_ENTRY.findall(view))
-    keys = MENU_SUBMENU.findall(view)
-    if top:
-        keys.append(MENU_TEST_KEY)
+def menu_entries(view):
+    """The numbered entries of one view as (number, name), without "(mK: more)" and ">" marks."""
+    return [(n, re.sub(r"\s+(\(m[0-9]+: more\)|>)$", "", t.strip())) for n, t in MENU_ENTRY.findall(view)]
+
+
+def _walk(con, view, pos, timeout, found, seen, depth):
+    """Collect the numbered entries of view and of every view it opens (MENU_OPEN keys), then
+    go back with "0". Entry numbers are global; a view is opened once."""
+    found.extend(menu_entries(view))
+    keys = []
+    for m in MENU_OPEN.finditer(view):
+        k = m.group(1) or m.group(2)
+        if k not in seen:
+            seen.add(k)
+            keys.append(k)
     if keys and depth >= MENU_MAX_DEPTH:
-        raise MenuError("submenus nested deeper than %d" % MENU_MAX_DEPTH)
+        raise MenuError("views nested deeper than %d" % MENU_MAX_DEPTH)
     for key in keys:
+        if key == MENU_INFO_KEY:  # not a view: a screen that waits for Enter
+            time.sleep(MENU_SETTLE)
+            con.send(key + "\n")
+            end = con.wait_for(re.escape(MENU_INFO_END), timeout, start=pos)
+            if not end:
+                raise MenuError("the Information screen did not end")
+            found.extend(menu_entries(con.buf[pos:end.start()]))
+            _view, pos = menu_command(con, "", end.end(), timeout)
+            continue
         child, pos = menu_command(con, key, pos, timeout)
-        pos = _walk(con, child, pos, timeout, found, False, depth + 1)
+        pos = _walk(con, child, pos, timeout, found, seen, depth + 1)
         _back, pos = menu_command(con, "0", pos, timeout)  # one level up: the view we came from
+    return pos
+
+
+def power_off(con, pos, timeout=60):
+    """Power the Perch menu off: "p" is in More ("m"). Returns the offset after the prompt."""
+    _view, pos = menu_command(con, MENU_MORE_KEY, pos, timeout)
+    time.sleep(MENU_SETTLE)
+    con.send("p\n")
     return pos
 
 
 def collect_entries(con, view, pos, timeout=60):
     """All entries of Perch's text menu as (number, title) pairs, in the order the walk finds them:
-    the main view (its text is view, its prompt ends at pos), every submenu at any depth, and the
-    test view. Ends in the main view again. Returns (entries, pos), pos being where the main view's
-    prompt ends after the walk: the offset to read the output of the next command from."""
+    the main view (its text is view, its prompt ends at pos), every view it opens at any depth
+    (submenus, More, Information, test options). Ends in the main view again. Returns (entries, pos),
+    pos being where the main view's prompt ends after the walk: the offset to read the output of
+    the next command from."""
     found = []
-    pos = _walk(con, view, pos, timeout, found, True, 0)
+    pos = _walk(con, view, pos, timeout, found, set(), 0)
     time.sleep(MENU_SETTLE)  # the caller types next
     return found, pos
 
@@ -443,7 +477,8 @@ def collect_entries(con, view, pos, timeout=60):
 # main_view: the main view must list a submenu and not the self entry; alias: letters typed in the
 # test view ("t") instead of the entry's number
 FW_NAMES = ["perch-test@7fdb0000", "perch-test-firmware"]
-GRUB_ADV = r"Advanced options .* with Linux [^(]*  \[vdb1"
+GRUB_TITLE = r"Debian GNU/Linux \(perch test\)"
+GRUB_ADV = r"^Debian GNU/Linux, with Linux [^(]+$"
 SELF = r"Perch itself"
 SCENARIOS = [
     {"name": "grub", "entry": r"Debian GNU/Linux \(perch test\)", "main_view": True,
@@ -454,11 +489,11 @@ SCENARIOS = [
      "fdt": ([], FW_NAMES), "expect": ["perch.test=grub-advanced"]},
     {"name": "dtb-firmware", "entry": GRUB_ADV, "suffix": "w", "firmware": True, "tree": "the firmware's tree",
      "fdt": (FW_NAMES, []), "expect": ["perch.test=grub-advanced"]},
-    {"name": "plain", "entry": r"Image-[^ ]+  \[vdb2\]",
+    {"name": "plain", "entry": r"^Image-[^ ]+$",
      "expect": ["root=PARTUUID={p2}", "rootwait", CONSOLE]},
-    {"name": "wrapped-kernel", "entry": r"vmlinuz-0uki  \[vdb2\]",
+    {"name": "wrapped-kernel", "entry": r"^vmlinuz-0uki$",
      "expect": ["root=PARTUUID={p2}", "rootwait"]},
-    {"name": "kpart-merged", "entry": r"Kernel partition vdb3 .*priority 10, tries 0, successful 1",
+    {"name": "kpart-merged", "entry": r"^Kernel partition vdb3$",
      "firmware": True, "tree": "/run/perch/k.dtb, with the firmware", "fdt": (FW_NAMES, []),
      "log": ["kpart FIT: configuration conf-2"],
      "expect": ["perch.test=kpart", "root=PARTUUID={p3}/PARTNROFF=1"]},
@@ -470,9 +505,10 @@ SCENARIOS = [
     {"name": "self", "entry": SELF, "self": True},
     {"name": "self-display-off", "entry": SELF, "suffix": "cu", "alias": "k", "self": True, "gpu": True,
      "says": "Unbinding the display driver"},
-    {"name": "kpart-noinitrd", "entry": r"Kernel partition vdb4 .*priority 5, tries 2, successful 0",
+    {"name": "kpart-noinitrd", "entry": r"^Kernel partition vdb4$",
      "until": r"Waiting for root device PARTUUID={p4}/PARTNROFF=9"},
-    {"name": "timeout", "entry": None, "args": "perch.timeout=5 perch.default=1",
+    # the default is chosen by title: with an installer ISO on the disks, entry 1 is the installer
+    {"name": "timeout", "entry": None, "args": "perch.timeout=5", "default_title": GRUB_TITLE,
      "expect": ["perch.test=grub"]},
     {"name": "hard-poweroff", "hard": True, "wait": 45},
 ]
@@ -481,15 +517,42 @@ SCENARIOS = [
 INSTALLED = ("installed-keep", "installed-remove")
 
 
+def probe_entry(cmd, work, title, timeout):
+    """Boot Perch once, walk its menu and return (number, entries) of the entry whose title matches
+    title (number None when there is none). Used to pass perch.default=N for a title."""
+    con = Console(list(cmd), os.path.join(work, "qemu-probe.log"))
+    try:
+        m = con.wait_for(r"Choose: ", timeout=min(600, timeout))
+        if not m:
+            return None, []
+        entries, pos = collect_entries(con, con.buf[:m.end()], m.end())
+        power_off(con, pos)
+    except MenuError:
+        entries = []
+    finally:
+        con.close(timeout=60)
+    sel = [n for n, t in entries if re.search(title, t)]
+    return (sel[0] if sel else None), entries
+
+
 def run_scenario(sc, cmd, work, ids, timeout, perch_disk, fwdtb):
     """Boot Perch once, pick an entry, check what comes up. Returns (ok, notes)."""
     name = sc["name"]
     t0 = time.time()
     logfile = os.path.join(work, "qemu-%s.log" % name)
     log("scenario %s: booting Perch in QEMU (log %s)" % (name, os.path.relpath(logfile, REPO)))
+    if sc.get("default_title"):
+        num, _entries = probe_entry(cmd, work, sc["default_title"], timeout)
+        if num is None:
+            return False, ["no menu entry matches %r to make the default" % sc["default_title"]]
+        sc = dict(sc, args="%s perch.default=%s" % (sc["args"], num))
+        log("scenario %s: the default is entry %s (%s)" % (name, num, sc["default_title"]))
     cmd = list(cmd)
-    if sc.get("args"):
-        cmd[cmd.index("-append") + 1] += " " + sc["args"]
+    # no countdown unless the scenario is about it: it would start the test system while the menu is read
+    args = sc.get("args", "")
+    if "perch.timeout=" not in args:
+        args = (args + " perch.timeout=0").strip()
+    cmd[cmd.index("-append") + 1] += " " + args
     if sc.get("firmware"):
         cmd += ["-dtb", fwdtb]
     if sc.get("gpu"):
@@ -528,8 +591,8 @@ def run_scenario(sc, cmd, work, ids, timeout, perch_disk, fwdtb):
         notes.append("power cut after %d s at the menu" % sc["wait"])
         return done(0)
     if sc.get("main_view"):
-        if not MENU_SUBMENU.search(menu):
-            fail("the main view lists no submenu (a line 'mID) NAME >  (K entries)')")
+        if not re.search(r"\(m[0-9]+: more\)", menu):
+            fail("the main view offers no submenu (an item marked '(mK: more)')")
         if re.search(SELF, menu):
             fail("the main view lists the self entry; it belongs to the test view")
     pos = m.end()  # the output of the next command starts here
@@ -544,11 +607,12 @@ def run_scenario(sc, cmd, work, ids, timeout, perch_disk, fwdtb):
         sel = [n for n, t in entries if re.search(sc["entry"], t)]
         if not sel:
             fail("no entry matches %r; entries: %s" % (sc["entry"], entries))
-            con.send("p\n")
+            power_off(con, pos)
             return done()
         title = dict(entries)[sel[0]]
         if sc.get("alias"):
-            # letters are typed in the test view ("t"), where the self-test is listed
+            # letters are typed in the test view ("t"), which More ("m") opens
+            _view, pos = menu_command(con, MENU_MORE_KEY, pos, timeout=60)
             _view, pos = menu_command(con, MENU_TEST_KEY, pos, timeout=60)
             time.sleep(MENU_SETTLE)
             choice = sc["alias"] + sc.get("suffix", "")
@@ -569,7 +633,7 @@ def run_scenario(sc, cmd, work, ids, timeout, perch_disk, fwdtb):
         notes.append("the new Perch shows its menu; device tree: " + (used.group(1) if used else "?"))
         if sc.get("says") and sc["says"] not in before:
             fail("did not see: " + sc["says"])
-        con.send("p\n")
+        power_off(con, again.end())
         return done()
 
     if sc.get("until"):
@@ -610,11 +674,11 @@ def run_scenario(sc, cmd, work, ids, timeout, perch_disk, fwdtb):
             fail("target device tree: %s; wrong: %s" % (got, wrong))
         else:
             notes.append("target device tree: " + got)
-    st = [x.strip() for x in re.findall(r"PERCH-STATE.*", after)]
+    st = [x.strip() for x in re.findall(r"PERCH-LOG.*", after)]
     notes += st[:1]
     if not (st and re.search(r"bootcount=\d+ files=\S", st[0]) and any("kexec loaded" in x for x in st)
             and any("handover: jumping now" in x for x in st)):
-        fail("Perch's log of this boot is missing on the state partition")
+        fail("Perch's log of this boot is missing on the PERCH partition")
     for want in sc.get("log", []):
         if not any(want in x for x in st):
             fail("Perch's log lacks: " + want)
@@ -734,7 +798,7 @@ def run_installed(name, info, kimg, initrd, kcmd, tmeta, work, timeout):
                 notes.append("kexec from the installed Perch reached the system: " + t.group(1))
             expect(r"PERCH-TARGET-DONE", again.end(), 60)
         else:
-            con.send("p\n")
+            power_off(con, again.end())
     finally:
         con.close(timeout=60)
 

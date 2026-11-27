@@ -1,0 +1,940 @@
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+"""The v0 acceptance test: Perch on a USB stick, installed on a fake Chromebook disk, Debian
+installed beside it, and the fallback and update paths. Run it as
+
+    python3 -m perch.v0test [--image IMG] [--newer-image IMG] [--stage NAME]... [--from-stage NAME]
+                            [--install-timeout HOURS] [--work-dir DIR] [--fresh]
+
+Stages run in order (a single letter or the name works): usb (a), install (b), internal (c),
+debian (d), boot-debian (e), fallback (f), states (b2). Each one is a separate step; they share the
+disk files in the work directory (default build/test/v0 under the project), so they can run in
+several invocations. A stage that needs an earlier one checks the disks and stops if they are not
+in the state it expects. "states" changes which kernel slot boots, so it runs last by default.
+
+Boots: the kernel and initramfs come from the signed kpart of the boot partition, chosen and
+counted by perch/fakefw.py (a stand-in for the Chromebook firmware on the image file). QEMU is
+"virt" with cortex-a53, virtio-gpu, qemu-xhci with usb-kbd and usb-tablet, user networking, and
+the serial console on stdio. The USB stick is usb-storage; the internal disk is a 32 GiB raw
+sparse file on virtio-blk. Screenshots go through QMP to build/test/v0/shots, one serial log per
+boot to build/test/v0/logs. The checks are listed in build/test/v0/summary.txt.
+
+Not verified until the on-device code exists: the menu texts this file looks for (the keys and
+prompts are those of initramfs/menu.sh, init and selfinstall.sh."""
+
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+
+from . import fakefw, image, install, qemutest, qmp
+from .build import REPO
+from .debs import log
+
+WORK_DEFAULT = os.path.join(REPO, "build", "test", "v0")
+IMAGE_DEFAULT = os.path.join(REPO, "out", image.image_name("chromebook", "img"))
+INTERNAL_BYTES = 32 << 30
+INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "DEBIAN-ISO")
+LINUX_FS_GUID = qemutest.LINUX_FS_GUID
+CONSOLE = "ttyAMA0"
+GUEST_HOST = "10.0.2.2"  # the host as seen from QEMU's user networking
+
+# what the menu prints for the letter e: the command line, then a "> " prompt for the new one
+EDIT_RE = r"Command line \(empty line keeps it\):\r?\n  (?P<shown>[^\r\n]*)\r?\n> "
+KERNEL_HANDOVER_RE = r"kexec: loaded|kexec -l failed|Boot failed"
+
+STAGE_ORDER = ["usb", "install", "internal", "debian", "boot-debian", "fallback", "states"]
+STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
+                 "f": "fallback", "b2": "states"}
+DEBIAN_INSTALLER = r"^Install Debian 13"
+DEBIAN_SYSTEM = r"^Debian 13(?![\w.])"
+
+
+class StageFail(Exception):
+    """A stage cannot go on: recorded as a FAIL check and the run stops."""
+
+
+# ---------------------------------------------------------------- pure helpers (unit tested)
+
+def edit_cmdline(shown, extras, console=CONSOLE):
+    """The command line the 'e' editor gets: extras go before the "---" word, console=... after
+    it (the installed system gets it). Raises ValueError without a "---" word."""
+    words = shown.split()
+    if "---" not in words:
+        raise ValueError("the command line has no '---' word: %r" % shown)
+    i = words.index("---")
+    tail = words[i + 1:]
+    if not any(w == "console=" + console for w in tail):
+        tail = tail + ["console=" + console]
+    return " ".join(words[:i] + extras.split() + ["---"] + tail)
+
+
+def preseed_text(root_password, user, user_password):
+    """Preseed for a fully automatic minimal install on the internal disk. No bootloader: Perch
+    boots the plain kernel from /boot (the installer finds no EFI and cannot install grub).
+    Test values only; they are written by the test run and never printed."""
+    return "\n".join([
+        "# Perch v0 acceptance: automatic minimal installation into the free space of /dev/vda",
+        "d-i debconf/priority string critical",
+        "d-i debian-installer/locale string en_US.UTF-8",
+        "d-i keyboard-configuration/xkb-keymap select us",
+        "d-i netcfg/choose_interface select auto",
+        "d-i netcfg/get_hostname string perch-debian",
+        "d-i netcfg/get_domain string local",
+        "d-i mirror/protocol string http",
+        "d-i mirror/country string manual",
+        "d-i mirror/http/hostname string deb.debian.org",
+        "d-i mirror/http/directory string /debian",
+        "d-i mirror/http/proxy string",
+        "d-i clock-setup/utc boolean true",
+        "d-i time/zone string UTC",
+        "d-i clock-setup/ntp boolean false",
+        # the Perch partitions and the DEBIAN-ISO the installer boots from are never touched:
+        # only the largest free space is partitioned, and the source ISO stays mounted
+        "d-i partman/unmount_active boolean false",
+        "d-i partman-auto/disk string /dev/vda",
+        "d-i partman-auto/method string regular",
+        "d-i partman-auto/init_automatically_partition select biggest_free",
+        "d-i partman-auto/choose_recipe select atomic",
+        "d-i partman-partitioning/confirm_write_new_label boolean true",
+        "d-i partman/choose_partition select finish",
+        "d-i partman/confirm boolean true",
+        "d-i partman/confirm_nooverwrite boolean true",
+        "d-i passwd/root-login boolean true",
+        "d-i passwd/root-password password %s" % root_password,
+        "d-i passwd/root-password-again password %s" % root_password,
+        "d-i passwd/make-user boolean true",
+        "d-i passwd/user-fullname string Perch test user",
+        "d-i passwd/username string %s" % user,
+        "d-i passwd/user-password password %s" % user_password,
+        "d-i passwd/user-password-again password %s" % user_password,
+        "tasksel tasksel/first multiselect",
+        "d-i pkgsel/include string",
+        "d-i pkgsel/upgrade select none",
+        "popularity-contest popularity-contest/participate boolean false",
+        "d-i nobootloader/confirmation_common boolean true",
+        "d-i debian-installer/exit/poweroff boolean true",
+        "",
+    ])
+
+
+def installer_extras(port):
+    """Kernel command line words that start the preseeded installer (before the --- word)."""
+    return ("auto=true priority=critical DEBIAN_FRONTEND=text "
+            "preseed/url=http://%s:%d/preseed.cfg" % (GUEST_HOST, port))
+
+
+def check_install_layout(internal, usb):
+    """The internal disk after "Install Perch" against the layout of the v0 spec, section 1.
+    Returns the list of problems (empty when it matches)."""
+    problems = []
+    ug = image.read_gpt(usb)
+    src = {p["name"]: p for p in ug["parts"]}
+    want = [
+        ("PERCH-KERN-A", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (2, 1, 0)),
+        ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (0, 0, 0)),
+        ("PERCH", image.BASIC_DATA_GUID, src["PERCH"], None),
+    ]
+    if "DEBIAN-ISO" in src:
+        want.append(("DEBIAN-ISO", image.BASIC_DATA_GUID, src["DEBIAN-ISO"], None))
+    got = image.read_gpt(internal)["parts"]
+    if [p["name"] for p in got] != [w[0] for w in want]:
+        return ["partition names are %s, want %s" % ([p["name"] for p in got], [w[0] for w in want])]
+    for p, (name, typ, s, flags) in zip(got, want):
+        if p["type"] != typ:
+            problems.append("%s: type %s, want %s" % (name, p["type"], typ))
+        if p["size"] != s["size"]:
+            problems.append("%s: %d sectors, want %d (as on the USB stick)" % (name, p["size"], s["size"]))
+        if flags is not None:
+            fl = flags_of(p["attrs"])
+            if fl != flags:
+                problems.append("%s: priority %d tries %d successful %d, want %s"
+                                % ((name,) + fl + (flags,)))
+    return problems
+
+
+def flags_of(attrs):
+    """(priority, tries, successful) of a ChromeOS kernel partition's attribute field."""
+    return ((attrs >> 48) & 0xF, (attrs >> 52) & 0xF, (attrs >> 56) & 1)
+
+
+def diff_snapshots(before, after):
+    """Problems between two snapshot() results of the internal disk: Perch's partitions must have
+    the same GPT entries and the same kernel and ISO bytes; the bundle files must match too.
+    The log files on PERCH change with every boot and are not compared."""
+    problems = []
+    for name in INTERNAL_PARTS:
+        if before["parts"].get(name) != after["parts"].get(name):
+            problems.append("%s: GPT entry changed: %s -> %s" % (name, before["parts"].get(name),
+                                                                 after["parts"].get(name)))
+    for name, digest in before["sha"].items():
+        if after["sha"].get(name) != digest:
+            problems.append("%s: contents changed" % name)
+    for name, digest in before["bundle"].items():
+        if after["bundle"].get(name) != digest:
+            problems.append("PERCH %s: changed or missing" % name)
+    return problems
+
+
+def png_colors(path, step=2):
+    """Distinct colours in a PNG (8-bit RGB or RGBA, not interlaced), sampling every step-th row.
+    A text console has a few colours; a graphical menu with a wallpaper has thousands."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("%s is not a PNG" % path)
+    pos, idat, w = 8, [], 0
+    h = ctype = depth = 0
+    while pos < len(data):
+        (length,) = struct.unpack(">I", data[pos:pos + 4])
+        tag = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        if tag == b"IHDR":
+            w, h, depth, ctype, _c, _f, interlace = struct.unpack(">IIBBBBB", body)
+            if depth != 8 or ctype not in (2, 6) or interlace:
+                raise ValueError("unsupported PNG: depth %d colour type %d" % (depth, ctype))
+        elif tag == b"IDAT":
+            idat.append(body)
+        elif tag == b"IEND":
+            break
+        pos += 12 + length
+    bpp = 3 if ctype == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(b"".join(idat))
+    prev = bytearray(stride)
+    colours = set()
+    for y in range(h):
+        base = y * (stride + 1)
+        ft = raw[base]
+        line = bytearray(raw[base + 1:base + 1 + stride])
+        if ft == 1:
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 0xFF
+        elif ft == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[i] = (line[i] + pred) & 0xFF
+        elif ft != 0:
+            raise ValueError("bad PNG filter %d" % ft)
+        if y % step == 0:
+            colours.update(bytes(line[i:i + 3]) for i in range(0, stride, bpp))
+        prev = line
+    return len(colours)
+
+
+def manifest_version(text):
+    for line in text.splitlines():
+        if line.startswith("version "):
+            return line.split(None, 1)[1].strip()
+    return None
+
+
+def part_sha(path, part):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        f.seek(part["start"] * 512)
+        left = part["size"] * 512
+        while left > 0:
+            chunk = f.read(min(left, 1 << 20))
+            if not chunk:
+                break
+            h.update(chunk)
+            left -= len(chunk)
+    return h.hexdigest()
+
+
+def bundle_hashes(path):
+    """sha256 of the bundle files on the PERCH partition of a disk: perch/current, the squashfs
+    and the manifest files (not the logs, which every boot writes)."""
+    fat = fakefw.perch_fat(path)
+    out = {}
+    for name in sorted(fat.listdir("perch")):
+        if name == "current" or name.endswith(".sqfs") or name.endswith(".manifest"):
+            out[name] = hashlib.sha256(fat.read("perch/" + name)).hexdigest()
+    return out
+
+
+def snapshot(path):
+    """What the install must not change: the Perch partitions' GPT entries, their kernel and ISO
+    bytes, and the bundle files."""
+    gpt = image.read_gpt(path)
+    snap = {"parts": {}, "sha": {}, "bundle": bundle_hashes(path)}
+    for p in gpt["parts"]:
+        if p["name"] in INTERNAL_PARTS:
+            snap["parts"][p["name"]] = {k: p[k] for k in ("num", "type", "guid", "start", "size", "attrs")}
+            if p["name"] != "PERCH":
+                snap["sha"][p["name"]] = part_sha(path, p)
+    return snap
+
+
+def damage_fallback_copy(path):
+    """Flip bytes in the middle of the squashfs bundle on the PERCH partition of a copy."""
+    fat = fakefw.perch_fat(path)
+    name = [n for n in fat.listdir("perch") if n.endswith(".sqfs")][0]
+    off = fat.file_offset("perch/" + name, within=1 << 20)
+    with open(path, "r+b") as f:
+        f.seek(off)
+        data = f.read(64)
+        f.seek(off)
+        f.write(bytes(b ^ 0xFF for b in data))
+    return "perch/" + name
+
+
+def remove_perch_entry(path):
+    """The fallback copy with the PERCH partition's GPT entry removed."""
+    num = [p["num"] for p in image.read_gpt(path)["parts"] if p["name"] == "PERCH"][0]
+    fakefw.rewrite_gpt(path, fakefw.remove_entry(num))
+    fakefw.check_gpt(path)
+
+
+# ---------------------------------------------------------------- QEMU and the serial console
+
+def _esc(path):
+    return os.fspath(path).replace(",", ",,")
+
+
+def qemu_command(sock, boot, stick=None, internal=None, smp=4, accel=None):
+    cmd = ["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a53", "-smp", str(smp), "-m", "4G",
+           "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
+           "-kernel", boot.kernel, "-initrd", boot.initrd, "-append", boot.cmdline,
+           "-device", "virtio-gpu-pci", "-device", "qemu-xhci",
+           "-device", "usb-kbd", "-device", "usb-tablet",
+           "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+    if accel:
+        cmd += ["-accel", accel]
+    if stick:
+        cmd += ["-drive", "if=none,format=raw,id=stick,file=" + _esc(stick),
+                "-device", "usb-storage,drive=stick"]
+    if internal:
+        cmd += ["-drive", "if=none,format=raw,id=internal,file=" + _esc(internal),
+                "-device", "virtio-blk-pci,drive=internal"]
+    return cmd + qmp.qemu_args(sock)
+
+
+class Session:
+    """One QEMU boot: serial console (qemutest.Console), QMP for screenshots and quit."""
+
+    def __init__(self, run, stage, tag, boot, stick=None, internal=None, smp=4, accel=None):
+        self.run = run
+        self.stage = stage
+        self.tag = tag
+        self.sockdir = tempfile.mkdtemp(prefix="pv", dir="/tmp")  # unix socket paths must be short
+        sock = os.path.join(self.sockdir, "qmp")
+        cmd = qemu_command(sock, boot, stick, internal, smp, accel)
+        logfile = os.path.join(run.dirs["logs"], "%s-%s.serial.log" % (stage, tag))
+        log("%s: QEMU for %s, serial log %s" % (stage, tag, logfile))
+        self.con = qemutest.Console(cmd, logfile)
+        self.q = None
+        try:
+            self.q = qmp.QMP(sock, timeout=120)
+        except Exception:
+            self.close(kill=True)
+            raise
+
+    def shot(self, name):
+        path = os.path.join(self.run.dirs["shots"], "%s-%s.png" % (self.stage, name))
+        self.q.screendump(path)
+        log("%s: screenshot %s" % (self.stage, path))
+        return path
+
+    def wait_exit(self, timeout):
+        """The QEMU exit code, or None when it is still running after timeout seconds."""
+        try:
+            return self.con.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def close(self, kill=False):
+        if kill:
+            self.con.p.kill()
+        if self.q is not None:
+            try:
+                self.q.close()
+            except OSError:
+                pass
+        self.con.close(timeout=60)
+        shutil.rmtree(self.sockdir, ignore_errors=True)
+
+    def quit(self):
+        try:
+            self.q.execute("quit")
+        except qmp.QMPError:
+            pass
+
+
+def wait_menu(s, timeout=600):
+    m = s.con.wait_for(re.escape(qemutest.MENU_PROMPT), timeout)
+    if not m:
+        raise StageFail("the Perch menu did not appear within %d s" % timeout)
+    time.sleep(qemutest.MENU_SETTLE)  # what is typed before the port is open again is lost
+    return m
+
+
+def answer(s, text):
+    """Type on the serial console after a pause: Perch opens the port for reading only after it has
+    printed its prompt, and what arrives before that is lost."""
+    time.sleep(qemutest.MENU_SETTLE)
+    s.con.send(text)
+
+
+def menu_entries(s, timeout=600):
+    """Walk the menu: (view text up to the first prompt, entries (number, title), pos)."""
+    m = wait_menu(s, timeout)
+    view = s.con.buf[:m.end()]
+    entries, pos = qemutest.collect_entries(s.con, view, m.end())
+    return view, entries, pos
+
+
+def find_entry(entries, pattern):
+    for n, t in entries:
+        if re.search(pattern, t):
+            return n, t
+    return None, None
+
+
+class PreseedServer:
+    """Serves the preseed file over HTTP on the host; the guest reaches it at GUEST_HOST."""
+
+    def __init__(self, text, logf):
+        body = text.encode()
+        log_lines = logf
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/preseed.cfg":
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                log_lines("preseed served to %s" % self.client_address[0])
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+# ---------------------------------------------------------------- the run
+
+class Run:
+    """The work directory, the state file (checks and stage results) and the shared settings."""
+
+    def __init__(self, work, image_path, newer_image, install_timeout_h):
+        self.work = work
+        self.image = image_path
+        self.newer = newer_image
+        self.install_timeout = install_timeout_h * 3600
+        self.dirs = {k: os.path.join(work, k) for k in ("shots", "logs", "fw")}
+        for d in self.dirs.values():
+            os.makedirs(d, exist_ok=True)
+        self.usb = os.path.join(work, "usb.img")
+        self.usb_newer = os.path.join(work, "usb-newer.img")
+        self.internal = os.path.join(work, "internal.img")
+        self.state_path = os.path.join(work, "state.json")
+        if os.path.exists(self.state_path):
+            with open(self.state_path) as f:
+                self.state = json.load(f)
+        else:
+            self.state = {"checks": [], "stages": {}}
+
+    def save(self):
+        with open(self.state_path, "w") as f:
+            json.dump(self.state, f, indent=1)
+
+    def check(self, stage, name, ok, detail=""):
+        self.state["checks"].append({"stage": stage, "name": name, "ok": bool(ok), "detail": detail})
+        log("%s: [%s] %s%s" % (stage, "PASS" if ok else "FAIL", name, (" (" + detail + ")") if detail else ""))
+        self.save()
+        return ok
+
+    def forget(self, stage):
+        self.state["checks"] = [c for c in self.state["checks"] if c["stage"] != stage]
+
+    def stage_passed(self, name):
+        return self.state["stages"].get(name) == "pass"
+
+    def firmware_dir(self, stage):
+        return os.path.join(self.dirs["fw"], stage)
+
+    def test_values(self):
+        if "test" not in self.state:
+            self.state["test"] = {"root_password": os.urandom(9).hex(), "user": "perch",
+                                  "user_password": os.urandom(9).hex()}
+            self.save()
+        return self.state["test"]
+
+
+def _require_file(path, what, stage_name):
+    if not os.path.exists(path):
+        raise StageFail("%s is missing (%s); run the earlier stages first" % (what, stage_name))
+
+
+def _internal_blank(run):
+    try:
+        image.read_gpt(run.internal)
+        return False
+    except ValueError:
+        return True
+
+
+# ---------------------------------------------------------------- stages
+
+def stage_usb(run):
+    st = "usb"
+    run.forget(st)
+    shutil.copyfile(run.image, run.usb)
+    with open(run.internal, "wb") as f:
+        f.truncate(INTERNAL_BYTES)
+    boot = fakefw.boot(run.usb, run.firmware_dir(st))
+    s = Session(run, st, "stick", boot, stick=run.usb, internal=run.internal)
+    try:
+        m = wait_menu(s)
+        buf = s.con.buf
+        run.check(st, "the bundle is used (serial: stage 2)",
+                  re.search(r"(?i)stage 2", buf) and "Perch bundle not used" not in buf)
+        run.check(st, "serial menu offers 'n) Install Perch to this Chromebook'",
+                  bool(re.search(r"n\) Install Perch to this Chromebook", buf)))
+        view, entries, pos = menu_entries(s)
+        titles = [t for _n, t in entries]
+        run.check(st, "menu lists 'Install Debian 13' with its submenu",
+                  bool(re.search(r"Install Debian 13\s+\(m\d+: more\)", view)))
+        run.check(st, "More offers 'Rescue (Debian)'", "d) Rescue (Debian)" in s.con.buf)
+        run.check(st, "the submenu holds the installer's other modes",
+                  any("Graphical expert install" in t for t in titles))
+        time.sleep(5)  # let the graphical menu draw
+        png = s.shot("menu-graphical")
+        colours = png_colors(png)
+        run.check(st, "the graphical menu is up", colours > 1000, "%d colours on screen" % colours)
+        pos = qemutest.power_off(s.con, pos)
+        run.check(st, "Perch powers off from the menu", s.wait_exit(180) is not None)
+    finally:
+        s.close(kill=True)
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_install(run):
+    st = "install"
+    run.forget(st)
+    _require_file(run.usb, "the USB copy", "stage usb")
+    if not _internal_blank(run):
+        raise StageFail("the internal disk is not blank; run stage usb first")
+    boot = fakefw.boot(run.usb, run.firmware_dir(st))
+    s = Session(run, st, "stick", boot, stick=run.usb, internal=run.internal, smp=8,
+                accel="tcg,thread=multi")
+    try:
+        m = wait_menu(s)
+        time.sleep(15)  # the graphical menu draws; its first item is "Install Perch to this Chromebook"
+        s.shot("menu-install-item")
+        s.q.send_key("ret")  # chosen in the graphical menu, with the virtual keyboard
+        w = s.con.wait_for(r"Type ERASE", 300, start=m.end())
+        if not w:
+            raise StageFail("the install warning did not appear after Enter in the graphical menu")
+        run.check(st, "'Install Perch' chosen in the graphical menu opens the warning", True)
+        run.check(st, "warning names the internal disk (vda)", "vda" in s.con.buf[m.end():])
+        run.check(st, "warning says everything is erased", bool(re.search(r"erased", s.con.buf[m.end():], re.I)))
+        time.sleep(4)
+        s.shot("install-warning")
+        s.q.type_text("ERASE", delay=0.3)
+        time.sleep(0.5)
+        s.q.send_key("ret")
+        y = s.con.wait_for(r"Type yes", 120, start=w.end())
+        if not y:
+            raise StageFail("no 'Type yes' confirmation after ERASE")
+        run.check(st, "ERASE typed on the virtual keyboard is accepted", True)
+        time.sleep(3)
+        s.q.type_text("yes", delay=0.3)
+        time.sleep(0.5)
+        s.q.send_key("ret")
+        done = s.con.wait_for(r"Remove the USB stick", 3 * 3600, start=y.end())
+        run.check(st, "install finishes ('Remove the USB stick')", bool(done))
+        if not done:
+            raise StageFail("the install did not finish")
+        time.sleep(4)
+        s.shot("install-done")
+        s.q.send_key("ret")
+        code = s.wait_exit(300)
+        run.check(st, "QEMU exits after the restart request", code is not None)
+    finally:
+        s.close(kill=True)
+    if code is None:
+        raise StageFail("QEMU did not exit after Enter")
+    problems = check_install_layout(run.internal, run.usb)
+    run.check(st, "internal GPT matches the layout of spec section 1 (names, types, sizes, A=2/1/0, B=0/0/0)",
+              not problems, "; ".join(problems))
+    usbp = {p["name"]: p for p in image.read_gpt(run.usb)["parts"]}
+    inp = {p["name"]: p for p in image.read_gpt(run.internal)["parts"]}
+    for kname, uname in (("PERCH-KERN-A", "PERCH-KERN"), ("DEBIAN-ISO", "DEBIAN-ISO")):
+        if kname in inp and uname in usbp:
+            same = part_sha(run.usb, usbp[uname]) == part_sha(run.internal, inp[kname])
+            run.check(st, "%s is byte for byte the stick's %s" % (kname, uname), same)
+    try:
+        run.check(st, "PERCH bundle files equal the stick's",
+                  bundle_hashes(run.internal) == bundle_hashes(run.usb))
+        fat = fakefw.perch_fat(run.internal)
+        run.check(st, "perch/install.txt written on the installed PERCH",
+                  any(n == "install.txt" for n in fat.listdir("perch")))
+    except fakefw.FakeFWError as e:
+        run.check(st, "PERCH partition readable after install", False, str(e))
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_internal(run):
+    st = "internal"
+    run.forget(st)
+    _require_file(run.internal, "the internal disk", "stage install")
+    if not run.stage_passed("install"):
+        raise StageFail("stage install did not pass; run it first")
+    boot = fakefw.boot(run.internal, run.firmware_dir(st))
+    s = Session(run, st, "internal", boot, internal=run.internal)
+    try:
+        view, entries, pos = menu_entries(s)
+        s.shot("menu")
+        run.check(st, "the menu comes up from the internal disk alone", True)
+        qemutest.power_off(s.con, pos)
+        code = s.wait_exit(180)
+        run.check(st, "Perch powers off from the menu", code is not None)
+    finally:
+        s.close(kill=True)
+    try:
+        a = [p for p in install.Disk(run.internal).slots if p.name == "PERCH-KERN-A"][0]
+        run.check(st, "PERCH-KERN-A is successful=1 tries=0 after the boot",
+                  flags_of(a.attrs) == (2, 0, 1), "priority %d tries %d successful %d" % flags_of(a.attrs))
+    except (install.InstallError, IndexError) as e:
+        run.check(st, "PERCH-KERN-A readable", False, str(e))
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_debian(run):
+    st = "debian"
+    run.forget(st)
+    _require_file(run.internal, "the internal disk", "stage install")
+    if not run.stage_passed("internal"):
+        raise StageFail("stage internal did not pass; run it first")
+    before = snapshot(run.internal)
+    run.state["snapshot"] = before
+    run.save()
+    tv = run.test_values()
+    srv = PreseedServer(preseed_text(tv["root_password"], tv["user"], tv["user_password"]),
+                        lambda msg: log(st + ": " + msg))
+    srv.start()
+    extras = installer_extras(srv.port)
+    boot = fakefw.boot(run.internal, run.firmware_dir(st))
+    s = Session(run, st, "internal", boot, internal=run.internal)
+    try:
+        view, entries, pos = menu_entries(s)
+        s.shot("menu")
+        n, t = find_entry(entries, DEBIAN_INSTALLER)
+        run.check(st, "menu offers 'Install Debian 13'", n is not None)
+        if n is None:
+            raise StageFail("no installer entry")
+        answer(s, "%se\n" % n)
+        ed = s.con.wait_for(EDIT_RE, 120, start=pos)
+        if not ed:
+            raise StageFail("the command line editor did not open ('Command line ... > ')")
+        shown = ed.group("shown").strip()
+        new = edit_cmdline(shown, extras)
+        run.check(st, "command line edited (preseed before ---, console after)", True, new)
+        answer(s, new + "\n")
+        k = s.con.wait_for(KERNEL_HANDOVER_RE, 600, start=ed.end())
+        run.check(st, "Perch hands over to the installer", bool(k) and "loaded" in k.group(0))
+        if not k or "loaded" not in k.group(0):
+            raise StageFail("kexec did not load the installer")
+        t0 = time.time()
+        next_shot = t0
+        n_shot = 0
+        while True:
+            if s.wait_exit(0) is not None or time.time() - t0 > run.install_timeout:
+                break
+            if time.time() >= next_shot:
+                s.shot("install-%03d" % n_shot)
+                n_shot += 1
+                next_shot += 300
+            time.sleep(5)
+        code = s.wait_exit(0)
+        run.check(st, "the installer powers the machine off within the timeout (%.0f min)"
+                  % (run.install_timeout / 60), code is not None)
+        if code is None:
+            raise StageFail("the install did not finish in time; QEMU is stopped")
+    finally:
+        if s.con.p.poll() is None:
+            s.close(kill=True)
+        else:
+            s.close()
+        srv.stop()
+    after = snapshot(run.internal)
+    problems = diff_snapshots(before, after)
+    run.check(st, "Perch partitions and their contents are unchanged after the install",
+              not problems, "; ".join(problems))
+    gpt_now = image.read_gpt(run.internal)["parts"]
+    new_linux = [p for p in gpt_now if p["type"] == LINUX_FS_GUID]
+    run.check(st, "the installed system's partition(s) exist on the free space", bool(new_linux),
+              ", ".join("%s %d MiB" % (p["name"] or "(no name)", p["size"] // 2048) for p in new_linux))
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_boot_debian(run):
+    st = "boot-debian"
+    run.forget(st)
+    _require_file(run.internal, "the internal disk", "stage debian")
+    if not run.stage_passed("debian"):
+        raise StageFail("stage debian did not pass; run it first")
+    boot = fakefw.boot(run.internal, run.firmware_dir(st))
+    s = Session(run, st, "internal", boot, internal=run.internal)
+    try:
+        view, entries, pos = menu_entries(s)
+        s.shot("menu")
+        n, t = find_entry(entries, DEBIAN_SYSTEM)
+        run.check(st, "menu lists the installed Debian system", n is not None, t or "")
+        if n is None:
+            raise StageFail("no installed system in the menu")
+        answer(s, "%s\n" % n)
+        lg = s.con.wait_for(r"login:", 900, start=pos)
+        run.check(st, "the installed system reaches 'login:' on serial", bool(lg))
+        time.sleep(3)
+        s.shot("login")
+        s.quit()
+    finally:
+        s.close(kill=True)
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_fallback(run):
+    st = "fallback"
+    run.forget(st)
+    _require_file(run.usb, "the USB copy", "stage usb")
+    variants = [
+        ("no-partition", "PERCH partition's GPT entry removed", remove_perch_entry, "no PERCH partition"),
+        ("damaged-bundle", "bytes flipped in the squashfs", damage_fallback_copy, "checksum mismatch"),
+    ]
+    for name, what, damage, want in variants:
+        copy = os.path.join(run.work, "fallback-%s.img" % name)
+        shutil.copyfile(run.usb, copy)
+        damage(copy)
+        boot = fakefw.boot(copy, run.firmware_dir(st + "-" + name))
+        s = Session(run, st, name, boot, stick=copy)
+        try:
+            m = wait_menu(s)
+            line = re.search(r"PERCH PARTITION MISSING OR DAMAGED: ([^\r\n]*)", s.con.buf)
+            reason = line.group(1) if line else ""
+            run.check(st, "%s: text menu says PERCH PARTITION MISSING OR DAMAGED" % name, bool(line), reason)
+            run.check(st, "%s: reason names '%s'" % (name, want), want in reason, reason)
+            s.shot("fallback-" + name)
+            pos = m.end()
+            qemutest.power_off(s.con, pos)
+            run.check(st, "%s: Perch powers off" % name, s.wait_exit(180) is not None)
+        finally:
+            s.close(kill=True)
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_states(run):
+    st = "states"
+    run.forget(st)
+    _require_file(run.internal, "the internal disk", "stage install")
+    if not run.stage_passed("install"):
+        raise StageFail("stage install did not pass; run it first")
+    # 1. the same version on the stick: no update item; More has the reinstall item
+    boot = fakefw.boot(run.usb, run.firmware_dir(st + "-same"))
+    s = Session(run, st, "same", boot, stick=run.usb, internal=run.internal)
+    try:
+        m = wait_menu(s)
+        top = s.con.buf[:m.end()]
+        run.check(st, "same version: no 'Update Perch' item on the main screen",
+                  "Update Perch on this Chromebook" not in top)
+        view, entries, pos = menu_entries(s)
+        titles = [t for _n, t in entries]
+        run.check(st, "same version: More offers 'Reinstall Perch (erases the internal disk)'",
+                  "n) Reinstall Perch (erases the internal disk)" in s.con.buf)
+        qemutest.power_off(s.con, pos)
+        s.wait_exit(180)
+    finally:
+        s.close(kill=True)
+    if not run.newer:
+        raise StageFail("the update test needs --newer-image (a build with a higher PERCH_VERSION)")
+    shutil.copyfile(run.newer, run.usb_newer)
+    newer = fakefw.perch_fat(run.usb_newer)
+    new_name = newer.read("perch/current").decode().strip()
+    new_ver = manifest_version(newer.read("perch/%s.manifest" % new_name).decode())
+    old_name = fakefw.perch_fat(run.usb).read("perch/current").decode().strip()
+    old_ver = manifest_version(fakefw.perch_fat(run.usb).read("perch/%s.manifest" % old_name).decode())
+    before = image.read_gpt(run.internal)["parts"]
+    # 2. a newer version on the stick: the update item; the new slot is written and gets booted
+    boot = fakefw.boot(run.usb_newer, run.firmware_dir(st + "-update"))
+    s = Session(run, st, "update", boot, stick=run.usb_newer, internal=run.internal)
+    try:
+        m = wait_menu(s)
+        top = s.con.buf[:m.end()]
+        up = re.search(r"Update Perch on this Chromebook \(%s\W+%s\)" % (re.escape(old_ver or ""),
+                                                                    re.escape(new_ver or "")), top)
+        run.check(st, "newer stick offers 'Update Perch on this Chromebook (%s -> %s)'" % (old_ver, new_ver),
+                  bool(up))
+        if not up:
+            raise StageFail("no update item")
+        answer(s, "n\n")
+        y = s.con.wait_for(r"Type yes", 120, start=m.end())
+        if not y:
+            raise StageFail("no 'Type yes' before the update")
+        answer(s, "yes\n")
+        done = s.con.wait_for(r"press Enter to restart", 3600, start=y.end())
+        run.check(st, "the update finishes and asks to restart", bool(done))
+        if not done:
+            raise StageFail("the update did not finish")
+        time.sleep(qemutest.MENU_SETTLE)
+        answer(s, "\n")
+        code = s.wait_exit(600)
+        run.check(st, "Perch restarts after the update", code is not None)
+        if code is None:
+            raise StageFail("the update did not finish")
+    finally:
+        s.close(kill=True)
+    gpt = {p["name"]: p for p in image.read_gpt(run.internal)["parts"]}
+    kern = [p for p in image.read_gpt(run.internal)["parts"] if p["type"] == image.CROS_KERNEL_GUID]
+    flags = {p["num"]: flags_of(p["attrs"]) for p in kern}
+    other = [p for p in kern if p["name"] == "PERCH-KERN-B"][0]
+    active = [p for p in kern if p["name"] == "PERCH-KERN-A"][0]
+    run.check(st, "after update: new slot PERCH-KERN-B is priority 2 tries 1 successful 0",
+              flags[other["num"]] == (2, 1, 0), str(flags[other["num"]]))
+    run.check(st, "after update: old slot PERCH-KERN-A is priority 1 successful 1",
+              flags[active["num"]][0] == 1 and flags[active["num"]][2] == 1, str(flags[active["num"]]))
+    usbk = [p for p in image.read_gpt(run.usb_newer)["parts"] if p["name"] == "PERCH-KERN"][0]
+    run.check(st, "new slot holds this USB's kernel partition",
+              part_sha(run.internal, other) == part_sha(run.usb_newer, usbk))
+    bh = bundle_hashes(run.internal)
+    nb = bundle_hashes(run.usb_newer)
+    run.check(st, "the new version's bundle files are on the internal PERCH",
+              all(bh.get(k) == v for k, v in nb.items() if k.endswith(".sqfs") or k.endswith(".manifest")))
+    run.check(st, "the old version's bundle is kept", any(k == "%s.sqfs" % old_name for k in bh))
+    # 3. the new slot boots: it uses up its try and becomes successful
+    boot = fakefw.boot(run.internal, run.firmware_dir(st + "-newslot"))
+    run.check(st, "fakefw boots the new slot (p%d)" % other["num"], boot.num == other["num"], repr(boot))
+    s = Session(run, st, "newslot", boot, internal=run.internal)
+    try:
+        view, entries, pos = menu_entries(s)
+        s.shot("menu-new-slot")
+        qemutest.power_off(s.con, pos)
+        s.wait_exit(180)
+    finally:
+        s.close(kill=True)
+    final = {p["name"]: flags_of(p["attrs"]) for p in image.read_gpt(run.internal)["parts"]
+             if p["type"] == image.CROS_KERNEL_GUID}
+    run.check(st, "PERCH-KERN-B is successful=1 tries=0 after its boot",
+              final.get("PERCH-KERN-B") == (2, 0, 1), str(final.get("PERCH-KERN-B")))
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal,
+               "debian": stage_debian, "boot-debian": stage_boot_debian, "fallback": stage_fallback,
+               "states": stage_states}
+
+
+def stage_name(s):
+    s = s.strip()
+    if s in STAGE_LETTERS:
+        return STAGE_LETTERS[s]
+    if s in STAGE_FUNCS:
+        return s
+    raise SystemExit("unknown stage %r (known: %s)" % (s, ", ".join(
+        "%s=%s" % (k, v) for k, v in STAGE_LETTERS.items())))
+
+
+def summary_text(run):
+    lines = []
+    total = len(run.state["checks"])
+    for c in run.state["checks"]:
+        lines.append("[%s] %-12s %s%s" % ("PASS" if c["ok"] else "FAIL", c["stage"], c["name"],
+                                         (" -- " + c["detail"]) if c["detail"] else ""))
+    passed = sum(1 for c in run.state["checks"] if c["ok"])
+    lines.append("%d of %d checks passed" % (passed, total))
+    return "\n".join(lines)
+
+
+def run(image_path=IMAGE_DEFAULT, stages=None, work_dir=WORK_DEFAULT, from_stage=None,
+        newer_image=None, install_timeout=4.0, fresh=False):
+    """Run the chosen stages (all by default) in order. Returns 0 when every check passed."""
+    if not os.path.isfile(image_path):
+        raise SystemExit("no image at %s; build it with 'bin/perch build' first" % image_path)
+    gpt_names = [p["name"] for p in image.read_gpt(image_path)["parts"]]
+    if "PERCH" not in gpt_names:
+        raise SystemExit("%s has no partition named PERCH" % image_path)
+    if fresh and os.path.isdir(work_dir):
+        shutil.rmtree(work_dir)
+    os.makedirs(work_dir, exist_ok=True)
+    chosen = [stage_name(s) for s in stages] if stages else list(STAGE_ORDER)
+    if from_stage:
+        start = STAGE_ORDER.index(stage_name(from_stage))
+        chosen = [s for s in STAGE_ORDER[start:] if s in chosen or not stages]
+    else:
+        chosen = [s for s in STAGE_ORDER if s in chosen]
+    r = Run(work_dir, image_path, newer_image, install_timeout)
+    for name in chosen:
+        log("=== stage %s" % name)
+        try:
+            STAGE_FUNCS[name](r)
+        except StageFail as e:
+            r.check(name, "stage runs", False, str(e))
+            r.state["stages"][name] = "fail"
+        except (fakefw.FakeFWError, install.InstallError, OSError, ValueError) as e:
+            r.check(name, "stage runs", False, "%s: %s" % (type(e).__name__, e))
+            r.state["stages"][name] = "fail"
+        r.save()
+        if r.state["stages"].get(name) != "pass":
+            log("stage %s failed; stopping" % name)
+            break
+    text = summary_text(r)
+    with open(os.path.join(work_dir, "summary.txt"), "w") as f:
+        f.write(text + "\n")
+    print("\n== perch v0 acceptance (%s)" % work_dir)
+    print(text)
+    return 0 if r.state["checks"] and all(c["ok"] for c in r.state["checks"]) else 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python3 -m perch.v0test", description=__doc__.split("\n")[0])
+    ap.add_argument("--image", default=IMAGE_DEFAULT, help="the Perch USB image (out/...img)")
+    ap.add_argument("--newer-image", help="a build with a higher PERCH_VERSION, for stage states")
+    ap.add_argument("--stage", action="append", help="run only this stage (repeatable): usb, install, ...")
+    ap.add_argument("--from-stage", help="run from this stage on, in order")
+    ap.add_argument("--install-timeout", type=float, default=4.0, help="hours for the Debian install")
+    ap.add_argument("--work-dir", default=WORK_DEFAULT)
+    ap.add_argument("--fresh", action="store_true", help="delete the work directory first")
+    a = ap.parse_args(argv)
+    return run(a.image, a.stage, a.work_dir, a.from_stage, a.newer_image, a.install_timeout, a.fresh)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

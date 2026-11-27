@@ -156,24 +156,18 @@ Whether prebuilt images are also offered as release downloads is an open questio
   the boot menu, saved in Perch's small state partition. Nothing to rebuild.
 * **Recovery:** hold Esc at power-on to skip the default and always show the menu.
 
-**Split layout (phase 1 candidate, user request 2026-11-27).** The kernel partition holds only the kernel
-and a tiny initramfs, tuned to what depthcharge accepts (kukui: unpacked kernel under ~32 MiB, see
-PHASE0.md). Perch's own partition (squashfs or ext4) holds the bulk: the menu, tools, kexec/kpart helpers,
-wallpaper, the network add-on. Benefits: the kernel partition stays small and rarely changes (no re-signing
-for menu or tool updates), and there is room for more tools. For testing, `perch build --iso FILE` also adds
-a distro ISO as a further partition on the same drive, which Perch scans like any other disk.
+**Split layout (built in v0).** The kernel partition holds the kernel, the board's device trees and a small
+initramfs, tuned to what depthcharge accepts (kukui: unpacked kernel under ~32 MiB, see PHASE0.md); the
+initramfs can run the text menu alone. Perch's own FAT32 partition `PERCH` holds the tools as a read-only
+bundle `perch/tools-<version>.sqfs` (menu script, graphical menu, kexec, device trees, graphics), its
+manifest of SHA256 sums, `current`, `settings.txt` and the logs. The initramfs runs the bundle whose version
+is its own, else the one `current` names, after checking the sums; each kernel slot therefore keeps its own
+tools.
 
-**Phase 1 partition layout (agreed 2026-11-27).**
-
-| Drive | 1 | 2 | 3 | 4+ |
-|---|---|---|---|---|
-| USB | `PERCH-KERN` kernel + tiny initramfs | `PERCH` data ("buffet") | optional ISO(s) | |
-| Internal disk | `PERCH-KERN-A` | `PERCH-KERN-B` (update slot, try once) | `PERCH` data | free for the user's Linux |
-
-`PERCH` is FAT, readable on any PC: tools as read-only bundles `perch-tools-<version>.sqfs` (menu, kexec
-helpers, wallpaper, Wi-Fi add-on), plus plain-text settings and logs. Updates write a new bundle next to the
-old one and then switch a small pointer file, so an interrupted update never breaks the working version.
-This replaces today's separate `PERCH-STATE` log partition.
+| Drive | 1 | 2 | 3 | 4 | then |
+|---|---|---|---|---|---|
+| USB | `PERCH-KERN` | `PERCH` | `DEBIAN-ISO` (netinst) | | |
+| Internal disk | `PERCH-KERN-A` | `PERCH-KERN-B` (update slot, try once) | `PERCH` | `DEBIAN-ISO` | free for the user's Linux |
 
 **Two images: `perch-arm64.img` and `perch-armhf.img`.** 64-bit and 32-bit ARM Chromebooks need different
 kernels and a different kernel-partition format, so one image cannot cover both.
@@ -352,17 +346,34 @@ Debian arm64 container/VM; decide in phase 2.
    keyboard and eMMC? Does `kexec` into the Linux already on the eMMC work, and do display, Wi-Fi and
    suspend still work after the handover? Measure kpart size and boot time. Same test with the
    Chromebook-tuned kernel if Debian's fails.
-1. **Core loader and self-install:** disk scan, entry parsers, DTB choice, kexec, text menu, default + timeout,
-   "Install Perch to this Chromebook" (section 5.4, text UI with the same warnings),
-   last-choice file, following each system's own `grub.cfg`. Fake-laptop test green.
-2. **Boot GUI:** LVGL menu with the wallpaper, keyboard + touchpad, progress and error screens.
-3. **Tooling and Settings:** `perch build`, `perch test` (and `perch write`), CI that builds and tests
-   every commit (images kept as CI artifacts only), the on-device Settings screen.
-4. **Install Debian stable:** partition preparation, d-i handoff with preseed, first boot of the
-   installed system through Perch, `apt upgrade` of the kernel picked up on next boot.
+**Perch v0 (agreed 2026-11-27).** The next release, all of it testable in QEMU (`python3 -m perch.v0test`):
+
+1. **Split layout and graphical menu.** Kernel partition: kernel, minimal device tree and a small initramfs
+   that holds the text menu as a fallback. `PERCH` partition (FAT32): the tools bundle (squashfs: menu
+   script, LVGL graphical menu, kexec, device trees, graphics) with a manifest of SHA256 sums, `current`,
+   settings and logs. Perch finds it beside its own kernel partition by GPT name. Missing or damaged:
+   the text menu, with the reason.
+2. **Install Perch to this Chromebook** from the menu: lists the internal disk and what will be erased, asks
+   for `ERASE`, writes `PERCH-KERN-A`, `PERCH-KERN-B`, `PERCH` and `DEBIAN-ISO`, leaves the rest free,
+   checks every copy by SHA256 and sets the new slot "try once". With a newer stick: update in the other
+   slot without erasing anything.
+3. **Boot from the internal disk** without the stick: menu, disk scan, boot what is found; the running
+   slot marks itself successful.
+4. **Install a Linux** from the built-in Debian 13 netinst (`DEBIAN-ISO`, pinned by version and SHA256) or
+   from any installer on a USB stick, and boot the installed system through Perch.
+
+The menu (v0): one line per installed system and per installer, grouped by drive (internal, SD, USB),
+then the built-in installer, then "More..."; everything else (other modes and kernels, rescue, settings,
+information, test options, power) one level down. Once a system is installed it starts after 5 s unless a
+key is pressed.
+
+After v0:
+
 5. **Network install (5.7):** USB Ethernet + Debian stable/testing netboot first, then Wi-Fi on the 11a, then
    the other catalog distros.
-6. **More devices:** other MediaTek families (elm, corsola, asurada, cherry, geralt), RK3399 gru,
+6. **Updates and tooling:** tools-only updates of `PERCH`, a download release, CI that builds and tests every
+   commit.
+7. **More devices:** other MediaTek families (elm, corsola, asurada, cherry, geralt), RK3399 gru,
    Qualcomm trogdor; a per-device "verified" table. 32-bit ARM Chromebooks (snow, peach, nyan, veyron)
    only if someone needs them (Debian armhf kernel).
 

@@ -21,7 +21,7 @@ def cmd_build(a):
         try:
             build_mod.build(board=a.board, flavour=f, out_dir=a.out, kernel_compression=a.kernel_compression,
                             refresh=a.refresh, cmdline_extra=a.cmdline, allow_large=a.allow_large_kernel,
-                            iso=a.iso and os.path.abspath(a.iso), dtb_variant=a.dtb)
+                            iso=a.iso and os.path.abspath(a.iso), no_iso=a.no_iso, dtb_variant=a.dtb)
         except build_mod.KernelTooLarge as e:
             if a.kernel != "all":
                 raise
@@ -84,8 +84,11 @@ def main(argv=None):
                         "unneeded hardware switched off (minimal, initramfs/dtb/<board>-minimal.conf). "
                         "Default: minimal for the board's default kernel, else stock. The standard "
                         "image has no suffix; the other one is named ...-stockdtb or ...-minimal")
-    b.add_argument("--iso", help="also put this installer ISO on the image, as partition 3 "
-                                 "(the image gets the ISO's first name part, e.g. ...-debian.img)")
+    b.add_argument("--iso", help="put this installer ISO on the image as partition 3, named PERCH-ISO "
+                                 "(instead of the bundled Debian installer; the image gets the ISO's "
+                                 "first name part, e.g. ...-debian.img)")
+    b.add_argument("--no-iso", action="store_true",
+                   help="leave the installer ISO off the image (2 partitions; the image is named ...-noiso)")
     b.set_defaults(func=cmd_build)
 
     t = sub.add_parser("test", help="boot the built image's kernel and initramfs in QEMU")

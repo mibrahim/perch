@@ -7,9 +7,11 @@ fake console).
 Run from the project root:  python3 -m unittest discover -s test -p test_build_variants.py
 """
 
+import gzip
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -71,6 +73,80 @@ class FindDtbTest(unittest.TestCase):
         self.assertIsNone(build.find_dtb(self.dir, "mt8183-kukui-krane.dtb"))
 
 
+class InstallerOverlayTest(unittest.TestCase):
+    """What Perch appends to the Debian installer's initramfs for an ISO in a DEBIAN-ISO partition."""
+
+    LINE = '\tdevices="$(list-devices usb-partition; list-devices disk)"\n'
+
+    def test_archive_holds_the_hook_the_helper_and_the_preseed(self):
+        data = gzip.decompress(build.di_overlay())
+        self.assertTrue(data.startswith(b"070701"))
+        for name in (b"usr/lib/debian-installer-startup.d/S34perch-media\0", b"usr/bin/perch-media\0",
+                     b"usr/lib/partman/init.d/00perch-media\0", b"usr/lib/partman/finish.d/99perch-media\0",
+                     b"preseed.cfg\0", b"TRAILER!!!\0"):
+            self.assertIn(name, data)
+
+    def test_hook_adds_the_partition_to_the_media_search_only_when_the_line_is_known(self):
+        hook = os.path.join(build.REPO, "initramfs", "debian-installer", "S34perch-media")
+        with tempfile.TemporaryDirectory() as d:
+            logger = os.path.join(d, "logger")
+            with open(logger, "w") as f:
+                f.write("#!/bin/sh\n:\n")
+            os.chmod(logger, 0o755)
+            for text, changed in ((self.LINE, True), ("devices=$(list-devices cd)\n", False)):
+                target = os.path.join(d, "postinst")
+                with open(target, "w") as f:
+                    f.write(text)
+                env = {"PATH": d + os.pathsep + os.environ["PATH"], "PERCH_CDROM_DETECT": target}
+                subprocess.run(["sh", hook], env=env, check=True)
+                with open(target) as f:
+                    got = f.read()
+                self.assertEqual("perch-media; list-devices usb-partition" in got, changed, got)
+                if not changed:
+                    self.assertEqual(got, text)
+
+
+class PartitionerHooksTest(unittest.TestCase):
+    """The installer's media is unmounted while its own disk is partitioned, and mounted again."""
+
+    def run_hook(self, d, name, mounted, parts, mount_ok=True):
+        stubs = {"perch-media": "#!/bin/sh\n%s\n" % "".join("echo %s;" % p for p in parts),
+                 "logger": "#!/bin/sh\n:\n", "sleep": "#!/bin/sh\n:\n",
+                 "umount": '#!/bin/sh\necho "umount $*" >> "%s/calls"\n' % d,
+                 "mount": '#!/bin/sh\necho "mount $*" >> "%s/calls"\nexit %d\n' % (d, 0 if mount_ok else 1)}
+        for tool, text in stubs.items():
+            with open(os.path.join(d, tool), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(d, tool), 0o755)
+        with open(os.path.join(d, "mounts"), "w") as f:
+            f.write(mounted)
+        env = {"PATH": d + os.pathsep + os.environ["PATH"], "PERCH_MOUNTS": os.path.join(d, "mounts"),
+               "PERCH_MEDIA_NOTE": os.path.join(d, "note")}
+        hook = os.path.join(build.REPO, "initramfs", "debian-installer", name)
+        self.assertEqual(subprocess.run(["sh", hook], env=env).returncode, 0)
+        calls = os.path.join(d, "calls")
+        if not os.path.exists(calls):
+            return []
+        with open(calls) as f:
+            lines = f.read().splitlines()
+        os.unlink(calls)
+        return lines
+
+    def test_media_on_a_perch_partition_is_released_and_restored(self):
+        with tempfile.TemporaryDirectory() as d:
+            mounted = "/dev/vda4 /cdrom iso9660 ro 0 0\n"
+            self.assertEqual(self.run_hook(d, "partman-release", mounted, ["/dev/vda4"]), ["umount /cdrom"])
+            self.assertEqual(self.run_hook(d, "partman-restore", "", []),
+                             ["mount -t iso9660 -o ro,exec /dev/vda4 /cdrom"])
+            self.assertEqual(self.run_hook(d, "partman-restore", "", []), [], "restored once")
+
+    def test_other_media_and_no_media_are_left_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            for mounted in ("/dev/sr0 /cdrom iso9660 ro 0 0\n", ""):
+                self.assertEqual(self.run_hook(d, "partman-release", mounted, ["/dev/vda4"]), [])
+                self.assertEqual(self.run_hook(d, "partman-restore", mounted, []), [])
+
+
 class FakeConsole:
     """Answers like Perch's menu on the serial console: each command's output is followed by
     "Choose: ". Output is delivered in chunks of `chunk` lines, one chunk per wait_for poll, as a
@@ -100,7 +176,7 @@ class FakeConsole:
     def send(self, text):
         key = text.strip()
         self.sent.append(key)
-        if key == "0" and self.stack:
+        if (key == "0" or (key == "" and self.cur == "info")) and self.stack:
             self.cur = self.stack.pop()
         elif key in self.views[self.cur][1]:
             self.stack.append(self.cur)
@@ -124,44 +200,52 @@ class FakeConsole:
 
 
 MAIN = (
-    "  1) Debian GNU/Linux (perch test)  [vdb1]\n"
-    "  2) Kernel partition vdb3 priority 10, tries 0, successful 1  [vdb3]\n"
-    "  m1) Advanced options for Debian GNU/Linux >  (2 entries)  [vdb1]\n"
-    "  m2) Installers >  (1 entry)  [vdb2]\n"
-    "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off   t) test options\n"
+    "Perch\n\n"
+    "Internal storage\n"
+    "  1) Debian 13                                 (m1: more)\n"
+    "  5) Other system\n"
+    "  m) More...\n\n"
 )
 ADVANCED = (
-    "  == Advanced options for Debian GNU/Linux ==  [vdb1]\n"
-    "  3) Debian GNU/Linux, with Linux 6.1  [vdb1]\n"
-    "  m3) Nested >  (1 entry)  [vdb1]\n"
+    "  == Debian 13 ==\n"
+    "  1) Debian GNU/Linux (perch test)\n"
+    "  m3) Advanced options for Debian GNU/Linux >\n"
     "  0) back\n"
 )
 NESTED = (
-    "  == Nested ==  [vdb1]\n"
-    "  4) Debian GNU/Linux, recovery mode  [vdb1]\n"
+    "  == Advanced options for Debian GNU/Linux ==\n"
+    "  3) Debian GNU/Linux, with Linux 6.1\n"
+    "  4) Debian GNU/Linux, with Linux 6.1 (recovery mode)\n"
     "  0) back\n"
 )
-INSTALLERS = (
-    "  == Installers ==  [vdb2]\n"
-    "  5) Installer, no submenu  [vdb2]\n"
+MORE = (
+    "  == More ==\n"
+    "  o) Settings >\n"
+    "  i) Information\n"
+    "  t) Test options and self-test\n"
+    "  p) Power off\n"
     "  0) back\n"
 )
+INFO = "== Perch\nentries not in the menu:\n  2) Kernel partition vdb3\nPress Enter to return to the menu."
 TESTS = (
-    "  == Test options ==\n"
+    "  == test options ==\n"
     "  6) Perch itself  [handover test: should show this menu again]\n"
-    "  k) handover self-test  [variant: default]\n"
+    "  k) handover self-test: Perch starts itself\n"
     "  0) back\n"
 )
 
 
 def fake_menu(**kw):
     views = {
-        "main": (MAIN, {"m1": "adv", "m2": "inst", "t": "test"}),
+        "main": (MAIN, {"m1": "adv", "m": "more"}),
         "adv": (ADVANCED, {"m3": "nested"}),
         "nested": (NESTED, {}),
-        "inst": (INSTALLERS, {}),
+        "more": (MORE, {"i": "info", "t": "test"}),
+        "info": (INFO, {"": "more"}),
         "test": (TESTS, {}),
     }
+    kw.setdefault("silent", [])
+    kw["silent"] = list(kw["silent"]) + ["info"]
     return FakeConsole(views, **kw)
 
 
@@ -180,12 +264,14 @@ class MenuWalkTest(unittest.TestCase):
         con = fake_menu()
         view, pos = read_main(con)
         entries, pos = qemutest.collect_entries(con, view, pos)
-        self.assertEqual(sorted(int(n) for n, _t in entries), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(sorted({int(n) for n, _t in entries}), [1, 2, 3, 4, 5, 6])
+        self.assertIn(("1", "Debian 13"), entries)
+        self.assertIn(("1", "Debian GNU/Linux (perch test)"), entries)
+        self.assertIn(("2", "Kernel partition vdb3"), entries)
         self.assertIn(("6", "Perch itself  [handover test: should show this menu again]"), entries)
-        self.assertIn(("4", "Debian GNU/Linux, recovery mode  [vdb1]"), entries)
         self.assertEqual(con.cur, "main")
         self.assertEqual(con.stack, [])
-        self.assertEqual(con.sent, ["m1", "m3", "0", "0", "m2", "0", "t", "0"])
+        self.assertEqual(con.sent, ["m1", "m3", "0", "0", "m", "i", "", "t", "0", "0"])
         self.assertEqual(con.booted, [])
 
     def test_offset_after_the_walk_is_the_main_prompt(self):
@@ -200,22 +286,17 @@ class MenuWalkTest(unittest.TestCase):
             con = fake_menu(chunk=chunk)
             view, pos = read_main(con)
             entries, _pos = qemutest.collect_entries(con, view, pos)
-            self.assertEqual(len(entries), 6, "chunk %d" % chunk)
+            self.assertEqual(len({n for n, _t in entries}), 6, "chunk %d" % chunk)
 
-    def test_submenu_and_test_lines_are_not_entries(self):
-        text = "  0) back\n  m1) Advanced >  (2 entries)  [vdb1]\n  s) rescue shell\n"
+    def test_submenu_lines_are_not_entries(self):
+        text = "  0) back\n  m1) Advanced >\n  s) Rescue shell\n  m) More...\n"
         self.assertEqual(qemutest.MENU_ENTRY.findall(text), [])
-        self.assertEqual(qemutest.MENU_SUBMENU.findall(text), ["m1"])
-
-    def test_main_view_has_submenus_and_no_self_entry(self):
-        self.assertIsNotNone(qemutest.MENU_SUBMENU.search(MAIN))
-        self.assertIsNone(re.search(qemutest.SELF, MAIN))
 
     def test_entry_in_a_submenu_is_found_by_its_title(self):
         con = fake_menu()
         view, pos = read_main(con)
         entries, _pos = qemutest.collect_entries(con, view, pos)
-        sel = [n for n, t in entries if re.search(r"with Linux 6\.1  \[vdb1", t)]
+        sel = [n for n, t in entries if re.search(qemutest.GRUB_ADV, t)]
         self.assertEqual(sel, ["3"])
 
     def test_missing_prompt_is_an_error(self):
@@ -225,8 +306,11 @@ class MenuWalkTest(unittest.TestCase):
             qemutest.collect_entries(con, view, pos)
 
     def test_too_deep_is_an_error(self):
-        # a submenu that opens itself, over and over
-        views = {"main": ("  m1) a >  (1 entry)\n", {"m1": "a"}), "a": ("  m1) a >  (1 entry)\n", {"m1": "a"})}
+        # a chain of submenus deeper than the walker follows
+        views = {"main": ("  m1) a >\n", {"m1": "v1"})}
+        for i in range(1, 12):
+            views["v%d" % i] = ("  m%d) a >\n" % (i + 1), {"m%d" % (i + 1): "v%d" % (i + 1)})
+        views["v12"] = ("  0) back\n", {})
         con = FakeConsole(views)
         view, pos = read_main(con)
         with self.assertRaises(qemutest.MenuError):

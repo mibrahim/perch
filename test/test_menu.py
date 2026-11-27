@@ -1,14 +1,17 @@
 # Copyright 2026 The Perch Authors
 # SPDX-License-Identifier: Apache-2.0
-"""init's text menu: the main view, submenu views and the test options, with submenus registered by
-scan_grub. Runs menu() of initramfs/init under BusyBox ash (skipped when it cannot run here).
+"""Perch's menu (initramfs/menu.sh, and the scan and the boot choices of initramfs/init): the items of the drive
+groups, the main page, the submenus, the More and Settings pages, the defaults and the countdown, the settings
+kept on the PERCH partition, the names of systems and installers, the hidden kinds, the model of the graphical
+menu, and the Wi-Fi line of the handover. Runs under BusyBox ash with a fake sysfs, fake mount points and a fake
+blkid, so a whole scan runs here. Skipped when BusyBox does not run here; the Wi-Fi tests also need dtc,
+fdtget and fdtput.
 
 Run from the project root:  python3 -m unittest discover -s test -p test_menu.py
 """
 
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -16,39 +19,92 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUSYBOX = os.path.join(ROOT, "build", "pkgs", "busybox-static", "usr", "bin", "busybox")
-FIXTURES = os.path.join(ROOT, "test", "data", "grub")
 
-FOOT_MAIN = "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off   t) test options"
-FOOT_SUB = "  s) rescue shell   r) rescan   i) info   b) reboot   p) power off"
-
-# Two disks, each with a top-level entry and an "Advanced options" submenu of the same title.
-DISK_A = """menuentry 'Debian' {
-	linux /boot/a-top ro
+GRUB_DEBIAN = """set default=0
+menuentry 'Debian GNU/Linux' {
+	linux /boot/vmlinuz-6.12.0 root=UUID=u2 ro quiet
+	initrd /boot/initrd.img-6.12.0
 }
-submenu 'Advanced options' {
-	menuentry 'Plain' {
-		linux /boot/a-plain ro
-	}
-	submenu 'Expert' {
-		menuentry 'Deep' {
-			linux /boot/a-deep ro
-		}
+submenu 'Advanced options for Debian' {
+	menuentry 'Debian GNU/Linux, with Linux 6.1.0' {
+		linux /boot/vmlinuz-6.1.0 ro
+		initrd /boot/initrd.img-6.1.0
 	}
 }
 """
-DISK_B = """menuentry 'Debian B' {
-	linux /boot/b-top ro
+# the Debian installer (its default is "Graphical install"); its rescue mode sits in a submenu
+GRUB_DEBIAN_ISO = """menuentry 'Install' {
+	linux /install.a64/vmlinuz --- quiet
+	initrd /install.a64/initrd.gz
 }
-submenu 'Advanced options' {
-	menuentry 'Plain B' {
-		linux /boot/b-plain ro
+menuentry 'Graphical install' {
+	linux /install.a64/vmlinuz --- quiet
+	initrd /install.a64/gtk/initrd.gz
+}
+submenu 'Advanced options ...' {
+	menuentry '... Graphical rescue mode' {
+		linux /install.a64/vmlinuz rescue/enable=true --- quiet
+		initrd /install.a64/gtk/initrd.gz
 	}
 }
 """
+GRUB_UBUNTU_ISO = """menuentry 'Install Ubuntu Server' {
+	linux /casper/vmlinuz quiet ---
+	initrd /casper/initrd
+}
+menuentry 'Check disc' {
+	linux /casper/vmlinuz quiet ---
+	initrd /casper/initrd
+}
+"""
+OS_DEBIAN = 'NAME="Debian GNU/Linux"\nVERSION_ID="13"\n'
+DISK_INFO_DEBIAN = 'Debian GNU/Linux 13.0.0 "Trixie" - Official arm64 netinst\n'
+DISK_INFO_UBUNTU = 'Ubuntu-Server 26.04 LTS "Resolute Raccoon" - Release arm64\n'
 
-# Perch's own entry, the last one (number 6 in the two-disk scans above).
-SELF = ("add_entry 'Perch itself  [handover test: should show this menu again]' self /dev/sdz '' '' '' sdz\n"
-        "SELF_N=$NENT\n")
+# the fake machine: block devices (sysfs path below dev/, attributes) and partitions (disk, number, GPT name, size)
+DISKS = {
+    "mmcblk0": ("pci/mmc0", dict(type="MMC", size="31116288")),           # internal eMMC
+    "mmcblk1": ("pci/mmc1", dict(type="SD", size="31116288")),            # an SD card
+    "sdb": ("pci/usb1/1-2", dict(vendor="Kingston", model="DT", size="31266816")),  # the bundled ISO's stick
+    "sdc": ("pci/usb1/1-1", dict(vendor="SanDisk ", model="Ultra", size="62521344")),  # an Ubuntu ISO stick
+}
+PARTS = {
+    "mmcblk0p2": ("mmcblk0", 2, "ROOT", "30000000"),
+    "mmcblk1p1": ("mmcblk1", 1, "SDROOT", "30000000"),
+    "sdb1": ("sdb", 1, "PERCH-KERN-A", "131072"),
+    "sdb2": ("sdb", 2, "PERCH", "262144"),
+    "sdb3": ("sdb", 3, "DEBIAN-ISO", "2000000"),
+}
+# blkid's answers: partition, TYPE, UUID, PARTUUID, LABEL ("-" for none). The root PARTUUIDs are not in sysfs,
+# so the scan's cache answers for them.
+BLKID = """mmcblk0p2 ext4 u2 pu2 -
+mmcblk1p1 ext4 u3 pu3 -
+sdb1 - - pu-kern -
+sdb2 vfat - pu-perch PERCH
+sdb3 iso9660 - pu-iso DEBIAN-ISO
+sdc iso9660 - - UBUNTU
+"""
+
+# run after init is sourced: the consoles print to stdout, and blkid and mount are the fakes
+HEADER = """out() { printf '%s\\n' "$*"; }; outn() { printf '%s' "$*"; }
+VERSION=0.1.0; HANDOVER=""; CMD_TIMEOUT=""; CMD_DEFAULT=""; INSTALLED=0; PERCH_FALLBACK=""
+blkid() { # the table BLKID_TABLE: "partition TYPE UUID PARTUUID LABEL"
+	_b_f=""; for _b_a in "$@"; do _b_d=$_b_a; done
+	case "$*" in *"-s TYPE"*) _b_f=2;; *"-s UUID"*) _b_f=3;; *PARTUUID*) _b_f=4;; *LABEL*) _b_f=5;; *) return 1;; esac
+	awk -v d="${_b_d#/dev/}" -v f=$_b_f '$1 == d && $f != "-" { print $f; exit }' "$BLKID_TABLE"
+}
+mount() { return 0; }  # the scan's mount points are the test's directories
+"""
+
+def row(key, name, sub):
+    """A main-page line of the text menu, as main_view prints it."""
+    return "  %s) %-42s(m%s: more)" % (key, name, sub)
+
+
+MAIN = ["", "Perch", "", "Internal storage", row(1, "Debian 13", 3), "SD card",
+        row(3, "vmlinuz-6.8.0-1", 4), "USB stick (SanDisk Ultra 32 GB)",
+        row(8, "Install Ubuntu 26.04 (USB stick)", 6), "Built in", row(6, "Install Debian 13", 5),
+        "  m) More...", "", "Choose: "]
 
 
 def busybox_runs():
@@ -68,203 +124,260 @@ class MenuTest(unittest.TestCase):
         for applet in subprocess.run([BUSYBOX, "--list"], capture_output=True, text=True,
                                      check=True).stdout.split():
             os.symlink(BUSYBOX, os.path.join(self.bin, applet))
+        self.run = os.path.join(self.tmp, "run")
+        self.sys = os.path.join(self.tmp, "sys")
+        self.mnt = os.path.join(self.tmp, "mnt")
+        self.dev = os.path.join(self.tmp, "dev")
+        for d in (os.path.join(self.run, "e"), self.sys, self.mnt, self.dev):
+            os.makedirs(d, exist_ok=True)
+        self.blkid = os.path.join(self.tmp, "blkid")
+        self.write(self.blkid, BLKID)
 
-    def run_ash(self, body):
-        """Sources init, then runs BODY in one BusyBox ash process; returns its standard output."""
-        run = os.path.join(self.tmp, "run")
-        shutil.rmtree(run, ignore_errors=True)
-        os.makedirs(os.path.join(run, "e"))
-        open(os.path.join(run, "disks"), "w").close()
-        self.run_dir = run
-        script = ('PERCH_SOURCE_ONLY=1; PERCH_RUN="$1"; PERCH_LIB="$2/initramfs"\n'
-                  '. "$2/initramfs/init"\n'
-                  'out() { printf "%s\\n" "$*"; }; outn() { printf "%s" "$*"; }\n'
-                  'INSTALLED=0; NENT=0; SELF_N=""; NMENU=0; VIEW=0; : > "$RUN/menus"\n'
-                  + body + "\n")
-        r = subprocess.run([os.path.join(self.bin, "ash"), "-c", script, "m", run, ROOT],
-                           capture_output=True, text=True, timeout=300, env={"PATH": self.bin})
+    # ------------------------------------------------------------ the fake machine
+    def write(self, path, text=""):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def kernels(self, mount, cfg):
+        """The kernels and initrds that a GRUB config names exist under the filesystem MOUNT."""
+        for f in re.findall(r"^\s*(?:linux|initrd)\s+(\S+)", cfg, re.M):
+            self.write(os.path.join(mount, f.lstrip("/")))
+
+    def build_machine(self):
+        for name, (where, attrs) in DISKS.items():
+            d = os.path.join(self.dev, where, "block", name)
+            self.write(os.path.join(d, "size"), attrs["size"] + "\n")
+            if "type" in attrs:
+                self.write(os.path.join(d, "device", "type"), attrs["type"] + "\n")
+            if "vendor" in attrs:
+                self.write(os.path.join(d, "device", "vendor"), attrs["vendor"] + "\n")
+                self.write(os.path.join(d, "device", "model"), attrs["model"] + "\n")
+            os.symlink(d, os.path.join(self.sys, name))
+        for part, (disk, num, gpt, size) in PARTS.items():
+            d = os.path.join(self.dev, DISKS[disk][0], "block", disk, part)
+            self.write(os.path.join(d, "partition"), "%d\n" % num)
+            self.write(os.path.join(d, "size"), size + "\n")
+            self.write(os.path.join(d, "uevent"), "PARTNAME=%s\n" % gpt)
+            os.symlink(d, os.path.join(self.sys, part))
+        m = os.path.join(self.mnt, "mmcblk0p2")  # Debian: grub, os-release
+        self.write(os.path.join(m, "etc", "os-release"), OS_DEBIAN)
+        self.write(os.path.join(m, "boot", "grub", "grub.cfg"), GRUB_DEBIAN)
+        self.kernels(m, GRUB_DEBIAN)
+        m = os.path.join(self.mnt, "mmcblk1p1")  # the SD card: plain kernels, no os-release
+        for k in ("vmlinuz-6.8.0-1", "vmlinuz-6.5.0-2", "initrd.img-6.8.0-1"):
+            self.write(os.path.join(m, "boot", k))
+        m = os.path.join(self.mnt, "sdb3")  # the bundled Debian ISO
+        self.write(os.path.join(m, ".disk", "info"), DISK_INFO_DEBIAN)
+        self.write(os.path.join(m, "boot", "grub", "grub.cfg"), GRUB_DEBIAN_ISO)
+        self.kernels(m, GRUB_DEBIAN_ISO)
+        m = os.path.join(self.mnt, "sdc")  # an Ubuntu ISO on a USB stick
+        self.write(os.path.join(m, ".disk", "info"), DISK_INFO_UBUNTU)
+        self.write(os.path.join(m, "boot", "grub", "grub.cfg"), GRUB_UBUNTU_ISO)
+        self.kernels(m, GRUB_UBUNTU_ISO)
+
+    def ash(self, body, scan=False, env=None):
+        """Runs BODY in one BusyBox ash that has sourced init (and scanned the fake machine when SCAN)."""
+        if scan:
+            self.build_machine()
+        script = '. "$PERCH_LIB/init"\n' + HEADER + ("scan\n" if scan else "") + body + "\n"
+        full = {"PATH": self.bin, "PERCH_SOURCE_ONLY": "1", "PERCH_RUN": self.run,
+                "PERCH_LIB": os.path.join(ROOT, "initramfs"), "PERCH_SYSBLK": self.sys,
+                "PERCH_MNT": self.mnt, "BLKID_TABLE": self.blkid}
+        full.update(env or {})
+        r = subprocess.run([os.path.join(self.bin, "ash"), "-c", script, "t"], capture_output=True,
+                           text=True, timeout=300, env=full)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
-    def disk(self, name, cfg):
-        """A filesystem with the GRUB config CFG; the kernels and initrds it names exist. Returns (mount, cfg)."""
-        mount = os.path.join(self.tmp, name)
-        for f in re.findall(r"^\s*(?:linux|initrd)\s+(\S+)", cfg, re.M):
-            path = os.path.join(mount, f.lstrip("/"))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "w").close()
-        cfg_path = os.path.join(mount, "grub.cfg")
-        with open(cfg_path, "w") as f:
-            f.write(cfg)
-        return mount, cfg_path
-
-    @staticmethod
-    def scan(part, mount, cfg, where):
-        """The shell line that registers the entries of one GRUB config (as scan() does per filesystem)."""
-        return "scan_grub %s\n" % " ".join(shlex.quote(x) for x in (part, mount, cfg, where))
-
-    def two_disks(self):
-        """Two disks whose GRUB menus both hold an "Advanced options" submenu; then Perch's own entry."""
-        a = self.disk("a", DISK_A)
-        b = self.disk("b", DISK_B)
-        return (self.scan("sda1", *a, "sda1, grub") + self.scan("sdb1", *b, "sdb1, grub") + SELF)
+    def settings(self, text):
+        self.write(os.path.join(self.run, "settings"), text)
 
     @staticmethod
     def views(text):
-        """The output of each "menu" call (each ends with "@@"), as lists of lines; a header is left out."""
-        result = []
-        for part in text.split("@@\n")[:-1]:
-            lines = part.splitlines()
-            rules = [i for i, line in enumerate(lines) if line.startswith("====")]
-            if rules:
-                lines = lines[rules[1] + 1:]
-            result.append(lines)
-        return result
+        """Each "menu" output of BODY, split into lines: the body echoes a line "@@" after each one."""
+        return [part.split("\n") for part in text.split("@@\n")[:-1]]
 
-    def test_main_view_lists_top_level_entries_and_submenus(self):
-        text = self.run_ash(self.two_disks() + "menu\necho @@\n")
-        self.assertEqual(self.views(text)[0], [
-            "",
-            "  1) Debian  [sda1, grub]",
-            "  m1) Advanced options >  (2 entries)  [sda1, grub]",
-            "  4) Debian B  [sdb1, grub]",
-            "  m3) Advanced options >  (1 entries)  [sdb1, grub]",
-            "",
-            FOOT_MAIN,
-            "Choose: ",
-        ])
+    # ------------------------------------------------------------ the text menu
+    def test_main_view_of_the_sample(self):
+        # the sample: Debian on the internal disk, a plain-kernel SD card, an Ubuntu ISO on a USB stick and the
+        # Debian installer built in; each item is one line, and the defaults are the entries 1, 3, 8 and 6
+        self.assertEqual(self.ash("menu\n", scan=True).split("\n"), MAIN)
+        # everything reaches the consoles through out/outn: nothing is printed on init's own output
+        said = self.ash('scan\nout() { printf "%s\\n" "$*" >> "$PERCH_RUN/said"; }; outn() { :; }\nmenu\n')
+        self.assertEqual(said, "")
 
-    def test_submenu_and_test_views(self):
-        body = (self.two_disks()
-                + "VIEW=1\nmenu\necho @@\n"
-                + "VIEW=2\nmenu\necho @@\n"
-                + "VIEW=3\nmenu\necho @@\n"
-                + "VIEW=test\nmenu\necho @@\n")
-        sub1, sub2, sub3, test = self.views(self.run_ash(body))
-        self.assertEqual(sub1, [
-            "",
-            "  == Advanced options ==  [sda1, grub]",
-            "  2) Advanced options > Plain  [sda1, grub]",
-            "  m2) Expert >  (1 entries)  [sda1, grub]",
-            "  0) back",
-            "",
-            FOOT_SUB,
-            "Choose: ",
-        ])
-        self.assertEqual(sub2, [
-            "",
-            "  == Expert ==  [sda1, grub]",
-            "  3) Advanced options > Expert > Deep  [sda1, grub]",
-            "  0) back",
-            "",
-            FOOT_SUB,
-            "Choose: ",
-        ])
-        self.assertEqual(sub3, [
-            "",
-            "  == Advanced options ==  [sdb1, grub]",
-            "  5) Advanced options > Plain B  [sdb1, grub]",
-            "  0) back",
-            "",
-            FOOT_SUB,
-            "Choose: ",
-        ])
-        self.assertEqual(test, [
-            "",
-            "  == test options ==",
-            "  Letters after a number change how it starts (e.g. 1c, 2wv):",
-            "    w firmware's device tree   d own tree unchanged   e edit command line   v verbose kernel",
-            "    b Debian's device tree     o unchanged tree of Perch's kernel (test images)",
-            "    c clean shutdown first     u clean + display driver off     s kexec_file_load",
-            "  6) Perch itself  [handover test: should show this menu again]",
-            "  k) handover self-test: Perch starts itself (letters work too, e.g. kcu)",
-            "  0) back",
-            "Choose: ",
-        ])
+    def test_item_submenus_nest_the_grub_submenus(self):
+        body = "".join("VIEW=%s\nmenu\necho @@\n" % v for v in (3, 1, 4, 5, 6))
+        debian, grub, sd, installer, ubuntu = self.views(self.ash(body, scan=True))
+        self.assertEqual(debian, ["", "  == Debian 13 ==", "  1) Debian GNU/Linux",
+                                  "  m1) Advanced options for Debian >", "  0) back", "Choose: "])
+        self.assertEqual(grub, ["", "  == Advanced options for Debian ==",
+                                "  2) Debian GNU/Linux, with Linux 6.1.0",
+                                "  0) back", "Choose: "])
+        self.assertEqual(sd, ["", "  == vmlinuz-6.8.0-1 ==", "  3) vmlinuz-6.8.0-1", "  4) vmlinuz-6.5.0-2",
+                              "  0) back", "Choose: "])
+        self.assertEqual(installer, ["", "  == Install Debian 13 ==", "  5) Install", "  6) Graphical install",
+                                     "  m2) Advanced options >", "  0) back", "Choose: "])
+        self.assertEqual(ubuntu, ["", "  == Install Ubuntu 26.04 (USB stick) ==",
+                                  "  8) Install Ubuntu Server", "  9) Check disc", "  0) back", "Choose: "])
 
-    def test_nested_submenus_and_empty_submenu(self):
-        with open(os.path.join(FIXTURES, "nested.cfg")) as f:
-            mount, cfg = self.disk("nested", f.read())
-        body = (self.scan("sda1", mount, os.path.join(FIXTURES, "nested.cfg"), "sda1, grub")
-                + "menu\necho @@\nVIEW=1\nmenu\necho @@\nVIEW=2\nmenu\necho @@\nVIEW=3\nmenu\necho @@\n")
-        main, sub1, sub2, sub3 = self.views(self.run_ash(body))
-        self.assertEqual(main, [
-            "",
-            "  1) Top  [sda1, grub]",
-            "  m1) Advanced options >  (3 entries)  [sda1, grub]",
-            "  5) Bottom  [sda1, grub]",
-            "",
-            FOOT_MAIN,
-            "Choose: ",
-        ])
-        self.assertEqual(sub1, [
-            "",
-            "  == Advanced options ==  [sda1, grub]",
-            "  2) Advanced options > Plain  [sda1, grub]",
-            "  m2) Rescue tools >  (2 entries)  [sda1, grub]",
-            "  0) back",
-            "",
-            FOOT_SUB,
-            "Choose: ",
-        ])
-        self.assertEqual(sub2, [
-            "",
-            "  == Rescue tools ==  [sda1, grub]",
-            "  3) Advanced options > Rescue tools > Shell  [sda1, grub]",
-            "  m3) Deeper >  (1 entries)  [sda1, grub]",
-            "  0) back",
-            "",
-            FOOT_SUB,
-            "Choose: ",
-        ])
-        self.assertEqual(sub3, [
-            "",
-            "  == Deeper ==  [sda1, grub]",
-            "  4) Advanced options > Rescue tools > Deeper > Deepest  [sda1, grub]",
-            "  0) back",
-            "",
-            FOOT_SUB,
-            "Choose: ",
-        ])
+    def test_submenus_with_several_entries_are_grouped_without_looping(self):
+        # the installer's real shape: submenus with many entries, nested several deep
+        self.build_machine()
+        iso = os.path.join(self.mnt, "sdb3")
+        with open(os.path.join(ROOT, "test", "data", "grub", "debian-netinst.cfg")) as f:
+            cfg = f.read()
+        self.write(os.path.join(iso, "boot", "grub", "grub.cfg"), cfg)
+        self.kernels(iso, cfg)
+        body = ('scan\nmenu_model > "$RUN/model"\n'
+                'i=1; while [ $i -le $NMENU ]; do read_menu $i; p=$M_PARENT; n=0\n'
+                '  while [ "$p" != 0 ] && [ $n -lt 20 ]; do read_menu $p; p=$M_PARENT; n=$((n + 1)); done\n'
+                '  echo "$i $n"; i=$((i + 1)); done\n')
+        depths = [int(line.split()[1]) for line in self.ash(body).splitlines() if line[:1].isdigit()]
+        self.assertTrue(depths)
+        self.assertTrue(all(d < 10 for d in depths), depths)
 
-    def test_registration_in_menus_file(self):
-        text = self.run_ash(self.two_disks())
-        self.assertEqual(text, "")
-        with open(os.path.join(self.run_dir, "menus")) as f:
-            self.assertEqual(f.read(), "1\t0\tsda1, grub\tAdvanced options\n"
-                                       "2\t1\tsda1, grub\tExpert\n"
-                                       "3\t0\tsdb1, grub\tAdvanced options\n")
-        menus = []
-        for n in range(1, 7):
-            with open(os.path.join(self.run_dir, "e", str(n))) as f:
-                menus.append(re.search(r"^MENU=(\d+)$", f.read(), re.M).group(1))
-        self.assertEqual(menus, ["0", "1", "2", "0", "3", "0"])
+    def test_more_and_settings_pages(self):
+        body = "VIEW=7\nmenu\necho @@\nVIEW=8\nmenu\necho @@\n"
+        more, settings = self.views(self.ash(body, scan=True))
+        self.assertEqual(more, ["", "  == More ==", "  d) Rescue (Debian)", "  o) Settings >", "  i) Information",
+                                "  t) Test options and self-test", "  r) Rescan", "  s) Rescue shell",
+                                "  b) Reboot", "  p) Power off", "  0) back", "Choose: "])
+        self.assertEqual(settings, ["", "  == Settings ==", "  c0) Countdown: off", "  c3) Countdown: 3 s",
+                                    "  c5) Countdown: 5 s (now)", "  c10) Countdown: 10 s", "  c30) Countdown: 30 s",
+                                    "  f0) Default: last started", "  f1) Default: Debian 13",
+                                    "  f3) Default: vmlinuz-6.8.0-1", "  0) back", "Choose: "])
 
-    def test_no_bootable_entries(self):
-        text = self.run_ash(SELF + "menu\necho @@\n")
-        self.assertEqual(self.views(text)[0], ["", "  No bootable systems found.", "", FOOT_MAIN, "Choose: "])
+    def test_more_offers_reinstall_and_install_offer_is_on_the_main_page(self):
+        body = ('install_offer() { echo update 1.2.0 1.3.0 sda; }\noffer_set\nmenu\necho @@\n'
+                'install_offer() { echo reinstall; }\noffer_set\nVIEW=7\nmenu\necho @@\n')
+        main, more = self.views(self.ash(body, scan=True))
+        self.assertEqual(main[1:5], ["Perch", "",
+                                     "  n) Update Perch on this Chromebook (1.2.0 → 1.3.0)", ""])
+        self.assertIn("  n) Reinstall Perch (erases the internal disk)", more)
+        self.assertNotIn("  n) Update Perch on this Chromebook (1.2.0 → 1.3.0)", more)
 
-    def test_view_choices(self):
-        body = (self.two_disks()
-                + 'for c in m1 m2 0 0 t 0 m9 mx m 3 0; do\n'
-                  '  if change_view "$c"; then echo "$c VIEW=$VIEW"; else echo "$c not a view choice"; fi\n'
-                  'done\n')
-        self.assertEqual(self.run_ash(body).splitlines(), [
-            "m1 VIEW=1",
-            "m2 VIEW=2",
-            "0 VIEW=1",
-            "0 VIEW=0",
-            "t VIEW=test",
-            "0 VIEW=0",
-            "Unknown choice 'm9'.",
-            "m9 VIEW=0",
-            "Unknown choice 'mx'.",
-            "mx VIEW=0",
-            "Unknown choice 'm'.",
-            "m VIEW=0",
-            "3 not a view choice",
-            "0 VIEW=0",
-        ])
+    def test_countdown_line_above_the_prompt(self):
+        body = "countdown_start\nmenu\n"
+        self.assertEqual(self.ash(body, scan=True).split("\n")[-4:],
+                         ["  m) More...", "", "  Starting Debian 13 in 5 s, press Esc to pause", "Choose: "])
+
+    def test_countdown_is_not_started_without_an_installed_system(self):
+        body = "HAVE_SYS=0; countdown_start; echo \"t=[$TIMEOUT]\"\n"
+        self.assertEqual(self.ash(body, scan=True).strip(), "t=[]")
+
+    def test_test_options_view(self):
+        text = self.ash("VIEW=test\nmenu\n", scan=True).split("\n")
+        self.assertEqual(text[1:3], ["  == test options ==",
+                                     "  Letters after a number change how it starts (e.g. 1c, 2wv):"])
+        self.assertEqual(text[-2:], ["  0) back", "Choose: "])
+
+    def test_views_and_choices(self):
+        body = ('for c in m3 0 m o 0 t 0 0 m9 mx zz; do\n'
+                '  if change_view "$c"; then echo "$c VIEW=$VIEW"; else echo "$c not a view choice"; fi\n'
+                'done\n')
+        self.assertEqual(self.ash(body, scan=True).splitlines(), [
+            "m3 VIEW=3", "0 VIEW=0", "m VIEW=7", "o VIEW=8", "0 VIEW=7", "t VIEW=test", "0 VIEW=7", "0 VIEW=0",
+            "Unknown choice 'm9'.", "m9 VIEW=0", "Unknown choice 'mx'.", "mx VIEW=0", "zz not a view choice"])
+
+    # ------------------------------------------------------------ defaults, countdown and settings
+    def test_default_from_settings(self):
+        body = ('echo "a=$DEF_N"\n'
+                'printf "default=pu3\\n" > "$RUN/settings"; menu_settings; echo "b=$DEF_N"\n'
+                'printf "default=last\\nlast=pu3\\n" > "$RUN/settings"; menu_settings; echo "c=$DEF_N $DEF_NAME"\n'
+                'printf "timeout=0\\n" > "$RUN/settings"; menu_settings; countdown_start; echo "d=$WAIT_SECS [$TIMEOUT]"\n'
+                'printf "timeout=10\\n" > "$RUN/settings"; menu_settings; countdown_start; echo "e=$TIMEOUT"\n'
+                'rm -f "$RUN/settings"; CMD_DEFAULT=2; menu_settings; echo "f=$DEF_N"\n')
+        self.assertEqual(self.ash(body, scan=True).splitlines(), [
+            "a=1", "b=3", "c=3 vmlinuz-6.8.0-1", "d=0 []", "e=10", "f=2"])
+
+    def test_settings_are_saved_on_the_perch_partition(self):
+        state = os.path.join(self.tmp, "state")
+        self.write(os.path.join(state, "perch", "settings.txt"), "# keep me\ntimeout=5\n")
+        body = ('state_open() { return 0; }; state_close() { :; }; STATE_DEV=sdb2\n'
+                'save_setting timeout 10; save_setting default last; save_setting last pu2\n'
+                'setting_choice c30; echo "view=$VIEW"\n')
+        out = self.ash(body, scan=True, env={"STATE_DIR": state})
+        self.assertEqual(out.splitlines(), ["view=0"])
+        with open(os.path.join(state, "perch", "settings.txt")) as f:
+            self.assertEqual(f.read(), "# keep me\ndefault=last\nlast=pu2\ntimeout=30\n")
+
+    def test_settings_choice_for_a_system_sets_its_default(self):
+        state = os.path.join(self.tmp, "state")
+        self.write(os.path.join(state, "perch", "settings.txt"), "")
+        body = ('state_open() { return 0; }; state_close() { :; }; STATE_DEV=sdb2\n'
+                'setting_choice f3; echo "default=$DEF_N"\n')
+        self.assertEqual(self.ash(body, scan=True, env={"STATE_DIR": state}).splitlines(), ["default=3"])
+        with open(os.path.join(state, "perch", "settings.txt")) as f:
+            self.assertEqual(f.read(), "default=pu3\n")
+
+    def test_read_choice_answers_with_the_default_when_the_countdown_runs_out(self):
+        body = 'TTYS=nonexist; DEFAULT=3; read_choice 1; echo "$CHOICE_TTY $CHOICE"\n'
+        self.assertEqual(self.ash(body).strip(), "timeout 3")
+
+    # ------------------------------------------------------------ names, groups, hidden entries, model
+    def test_names_of_systems_and_installers(self):
+        for d, text in (("ubuntu", 'NAME="Ubuntu"\nVERSION_ID="24.04"\n'),
+                        ("bare", 'NAME="Debian GNU/Linux"\n')):
+            self.write(os.path.join(self.tmp, d, "etc", "os-release"), text)
+        self.write(os.path.join(self.tmp, "iso", ".disk", "info"), DISK_INFO_UBUNTU)
+        self.write(os.path.join(self.tmp, "deb", ".disk", "info"), DISK_INFO_DEBIAN)
+        body = ('echo "$(sys_name "$T/ubuntu" first)"; echo "$(sys_name "$T/bare" first)"; '
+                'echo "$(sys_name "$T/none" first)"; echo "$(inst_name "$T/iso")"; echo "$(inst_name "$T/deb")"; '
+                'echo "$(inst_name "$T/none")"\n').replace("$T", self.tmp)
+        self.assertEqual(self.ash(body).splitlines(), [
+            "Ubuntu 24.04", "Debian", "first", "Install Ubuntu 26.04", "Install Debian 13", "Install ISO"])
+
+    def test_hidden_entries_are_not_in_the_menu_but_are_listed_in_information(self):
+        body = ('add_entry "Kernel partition sdb1  [ChromeOS kpart: priority 1]" kpart /dev/sdb1 "" "" "" sdb1\n'
+                'add_entry "Perch itself  [handover test: should show this menu again]" self /dev/sdb2 "" "" "" sdb2\n'
+                'group_items\nmenu\necho @@\ninfo\n')
+        text = self.ash(body)
+        menu_part, info_part = text.split("@@\n", 1)
+        self.assertEqual(menu_part.split("\n"), ["", "Perch", "", "  No bootable systems found.",
+                                                 "  m) More...", "", "Choose: "])
+        self.assertIn("  1) Kernel partition sdb1", info_part)
+        self.assertIn("  2) Perch itself", info_part)
+
+    def test_model_of_the_graphical_menu(self):
+        out = self.ash("menu_model\n", scan=True).splitlines()
+        for line in [
+            "H\t0\tInternal storage",
+            "I\t0\t1\tDebian 13\tDebian 13 on internal storage, partition 2, kernel 6.12.0\t3",
+            "I\t0\t3\tvmlinuz-6.8.0-1\tvmlinuz-6.8.0-1 on SD card, partition 1, kernel 6.8.0-1\t4",
+            "I\t0\t8\tInstall Ubuntu 26.04 (USB stick)\tUbuntu-Server 26.04 ISO on USB stick\t6",
+            "H\t0\tBuilt in",
+            "I\t0\t6\tInstall Debian 13\tDebian 13.0.0 ISO, built in, partition 3\t5",
+            "I\t0\t-\tMore...\t-\t7",
+            "D\t1\tDebian 13",
+            "H\t3\tDebian 13",
+            "I\t3\t1\tDebian GNU/Linux\t-\t0",
+            "I\t3\t-\tAdvanced options for Debian\t-\t1",
+            "I\t7\td\tRescue (Debian)\t-\t0",
+            "I\t7\t-\tSettings\t-\t8",
+            "I\t8\tc5\tCountdown: 5 s (now)\t-\t0",
+        ]:
+            self.assertIn(line, out)
+        self.assertFalse([x for x in out if x.startswith("S\t")])
+
+    def test_wifi_line_of_the_handed_over_tree(self):
+        if not all(shutil.which(t) for t in ("dtc", "fdtget")):
+            self.skipTest("needs dtc and fdtget")
+        trees = {"okay": "/dts-v1/;\n/ { soc { mmc@11240000 { compatible = \"x\"; }; }; };",
+                 "disabled": "/dts-v1/;\n/ { soc { mmc@11240000 { status = \"disabled\"; }; }; };",
+                 "absent": "/dts-v1/;\n/ { soc { other { }; }; };"}
+        paths = {}
+        for name, text in trees.items():
+            src = os.path.join(self.tmp, name + ".dts")
+            self.write(src, text)
+            paths[name] = os.path.join(self.tmp, name + ".dtb")
+            subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", paths[name], src], check=True)
+        body = "".join('echo "%s=$(wifi_status %s)"\n' % (n, p) for n, p in paths.items())
+        body += 'echo "none=$(wifi_status "")"\n'
+        env = {"PATH": self.bin + ":" + os.environ.get("PATH", "")}
+        self.assertEqual(self.ash(body, env=env).splitlines(),
+                         ["okay=okay", "disabled=disabled", "absent=absent", "none=absent"])
 
 
 if __name__ == "__main__":

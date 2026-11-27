@@ -4,6 +4,7 @@
 
 import fnmatch
 import glob
+import gzip
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import subprocess
 import time
 import uuid
 
-from . import cpio, debs, dtbpatch, elf, fdt, image, kernel, kmod
+from . import bundle, cpio, debiso, debs, dtbpatch, elf, fat, fdt, image, kernel, kmod, pngraw
 from .debs import log
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,7 +43,20 @@ DEFAULT_CMDLINE = "console=ttyS0,115200n8 console=tty1 perch.kpart=%U"
 TEST_TREES = {"kukui": ("mt8183-kukui-jacuzzi-kappa.dtb",)}
 
 KERN_MIB = 64     # kernel partition size
-STATE_MIB = 32    # FAT state partition (logs, settings)
+PERCH_MIB = 128   # FAT32 PERCH partition: bundle, logs, settings
+# files of initramfs/ that are also in the bundle's lib/ (and in the initramfs's lib/perch/)
+LIB_SCRIPTS = ("grub.awk", "dtb.sh", "perchfs.sh", "menu.sh", "gui.sh", "selfinstall.sh")
+
+
+def perch_version():
+    """The version this build makes: PERCH_VERSION if set (tests build a newer and an older stick),
+    else perch's own. Dotted numbers only."""
+    from . import __version__
+    v = os.environ.get("PERCH_VERSION", __version__)
+    try:
+        return bundle.check_version(v)
+    except bundle.BundleError as e:
+        raise SystemExit("PERCH_VERSION: %s" % e)
 
 
 def parse_conf(path):
@@ -134,7 +148,7 @@ class KernelTooLarge(SystemExit):
 
 
 def check_host_tools(kernel_compression):
-    tools = ["mkimage", "vbutil_kernel", "cgpt", "mkfs.vfat"]
+    tools = ["mkimage", "vbutil_kernel", "cgpt", "mksquashfs"]
     missing = image.missing_host_tools(tools)
     if kernel_compression == "lz4" and not shutil.which("lz4"):
         missing.append(("lz4", "lz4"))
@@ -147,18 +161,84 @@ def check_host_tools(kernel_compression):
                          (", ".join(t for t, _p in missing), " ".join(pk)))
 
 
+def di_overlay():
+    """What Perch appends to the initramfs of the Debian installer that it starts from a DEBIAN-ISO
+    partition (initramfs/debian-installer/): a gzipped cpio archive."""
+    src = os.path.join(REPO, "initramfs", "debian-installer")
+    ov = cpio.Initramfs(mtime=int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0"))
+    for name, dst, mode in (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
+                            ("perch-media", "usr/bin/perch-media", 0o755),
+                            ("partman-release", "usr/lib/partman/init.d/00perch-media", 0o755),
+                            ("partman-restore", "usr/lib/partman/finish.d/99perch-media", 0o755),
+                            ("preseed.cfg", "preseed.cfg", 0o644)):
+        with open(os.path.join(src, name), "rb") as f:
+            ov.file(dst, f.read(), mode)
+    return gzip.compress(ov.to_cpio(), 9, mtime=0)
+
+
+def make_perch_partition(work, version, trees, kexec, epoch, log=log):
+    """The PERCH partition (FAT32, design sections 2 and 3) as a file in work: the bundle (perch.sh,
+    lib/, sbin/kexec, bin/perch-gui when built, the device trees, graphics) and an empty perch/logs/.
+    Returns (path, bundle info)."""
+    tree = {}
+    with open(os.path.join(REPO, "initramfs", "init"), "rb") as f:
+        tree["perch.sh"] = f.read()
+    for name in LIB_SCRIPTS:
+        p = os.path.join(REPO, "initramfs", name)
+        if os.path.exists(p):
+            tree["lib/" + name] = p
+    tree["sbin/kexec"] = kexec
+    # the graphical menu is always brought up to date (gui.build compiles only what changed)
+    from . import gui
+    gui_bin = gui.build(os.path.join(REPO, "build", "gui", "perch-gui"), log=log)
+    tree["bin/perch-gui"] = gui_bin
+    tree.update(trees)
+    tree["di-overlay.gz"] = di_overlay()
+    gdir = os.path.join(work, "graphics")
+    os.makedirs(gdir, exist_ok=True)
+    wall = os.path.join(gdir, "wall.rgb")
+    lowres = os.path.join(gdir, "lowres.rgba")
+    pngraw.make_wall(os.path.join(REPO, "graphics", "16_9.png"), wall)
+    pngraw.make_lowres(os.path.join(REPO, "graphics", "lowres.png"), lowres)
+    tree["graphics/wall.rgb"] = wall
+    tree["graphics/lowres.rgba"] = lowres
+    tree["graphics/bw-square-1bit-small.png"] = os.path.join(REPO, "graphics", "bw-square-1bit-small.png")
+    try:
+        bun = bundle.make_bundle(os.path.join(work, "bundle"), version, tree, epoch=epoch)
+    except bundle.BundleError as e:
+        raise SystemExit("bundle: %s" % e)
+    files = dict(bun["partition_files"])
+    files["perch/logs/"] = None
+    path = os.path.join(work, "perch-partition.fat")
+    fat.make_fat32(path, PERCH_MIB << 20, "PERCH", files, mtime=epoch)
+    log("bundle %s: %.1f MB squashfs, %d files" % (bun["name"], bun["sqfs_bytes"] / 1e6, len(bun["contents"])))
+    return path, bun
+
+
 def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", refresh=False,
-          cmdline_extra="", allow_large=False, iso=None, dtb_variant=None):
+          cmdline_extra="", allow_large=False, iso=None, no_iso=False, dtb_variant=None):
     t0 = time.time()
+    version = perch_version()
     flavour = flavour or default_kernel(board)
     standard = standard_dtb(board, flavour)
     dtb_variant = dtb_variant or standard
     check_host_tools(kernel_compression)
+    if iso and no_iso:
+        raise SystemExit("--iso and --no-iso cannot be used together")
     iso_tag = None
-    if iso:
-        iso_bytes = image.check_iso(iso)
+    iso_path = None     # the installer ISO that goes on partition 3, if any
+    if no_iso:
+        iso_tag = "noiso"
+    elif iso:
+        image.check_iso(iso)
+        iso_path = iso
         # "debian-13.8.0-arm64-netinst.iso" gives images named ...-debian
         iso_tag = re.match(r"[a-z0-9]*", os.path.basename(iso).lower()).group(0) or "iso"
+    else:
+        try:
+            iso_path = debiso.get(os.path.join(REPO, "cache"))
+        except debiso.IsoError as e:
+            raise SystemExit(str(e))
     if dtb_variant != "stock":
         rules_file = os.path.join(REPO, "initramfs", "dtb", "%s-%s.conf" % (board, dtb_variant))
         if not os.path.exists(rules_file):
@@ -262,19 +342,25 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
     ir.symlink("bin/sh", "busybox")
     with open(os.path.join(REPO, "initramfs", "init"), "rb") as f:
         ir.file("init", f.read(), 0o755)
-    for name in ("grub.awk", "dtb.sh"):
-        with open(os.path.join(REPO, "initramfs", name), "rb") as f:
+    for name in LIB_SCRIPTS:
+        p = os.path.join(REPO, "initramfs", name)
+        if not os.path.exists(p):
+            log("warning: initramfs/%s does not exist yet; lib/perch/%s is left out" % (name, name))
+            continue
+        with open(p, "rb") as f:
             ir.file("lib/perch/" + name, f.read())
-    from . import __version__
     label = board if dtb_variant == "stock" else "%s, %s device tree" % (board, dtb_variant)
-    ir.file("etc/perch-release", ("%s (%s)\n" % (__version__, label)).encode())
+    ir.file("etc/perch-release", ("%s (%s)\n" % (version, label)).encode())
 
     # other device trees Perch can hand to the next kernel (menu letters "o" and "t"): the unchanged
     # trees of the test boards, and Debian stable's tree of every device tree of this build
+    bundle_trees = {}     # the same trees for the bundle, by their path in it
     for d in stock_dtbs:
         if os.path.basename(d) in TEST_TREES.get(board, ()):
             with open(d, "rb") as f:
-                ir.file("etc/perch/trees/stock/" + os.path.basename(d), f.read())
+                data = f.read()
+            ir.file("etc/perch/trees/stock/" + os.path.basename(d), data)
+            bundle_trees["trees/stock/" + os.path.basename(d)] = data
     debian_pkgs = {}
     if flavour == "stable":
         deb_dtbdir = kern.dtbdir
@@ -289,7 +375,9 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
             lacking.append(name)
             continue
         with open(src, "rb") as f:
-            ir.file("etc/perch/trees/debian/" + name, f.read())
+            data = f.read()
+        ir.file("etc/perch/trees/debian/" + name, data)
+        bundle_trees["trees/debian/" + name] = data
         bundled.append(name)
     log("Debian stable device trees bundled: %d of %d" % (len(bundled), len(bundled) + len(lacking)))
     if lacking:
@@ -303,6 +391,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
             dmap.append("%s %s" % (comp[0], os.path.basename(d)))
     ir.file("etc/perch/dtb-map", ("\n".join(dmap) + "\n").encode())
     ir.file("etc/perch/empty.cpio", cpio.Initramfs().to_cpio())
+    ir.file("etc/perch/di-overlay.gz", di_overlay())
 
     for m in order:
         ir.file("lib/modules/%s/%s.ko" % (kver, m), mi.decompressed(m))
@@ -310,6 +399,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
 
     lib_roots = [unpack(n) for n in arc.closure(LIB_PACKAGES, skip=SKIP_DEPS)]
     todo = []
+    bin_data = {}
     for pkg, src, dst in BINARIES:
         root = unpack(pkg)
         real = _resolve_in_root(root, src)
@@ -318,6 +408,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
         with open(real, "rb") as f:
             data = f.read()
         ir.file(dst, data, 0o755)
+        bin_data[dst] = data
         todo += elf.needed(data)
     done = set()
     while todo:
@@ -348,7 +439,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
     kfile, kcomp = image.compress_kernel(os.path.join(work, "Image"), kernel_compression, work)
     its = os.path.join(work, "perch.its")
     image.write_its(its, kfile, kcomp, initrd, [(os.path.basename(d), d) for d in dtbs],
-                    "Perch %s (%s) kernel %s" % (__version__, board, kver))
+                    "Perch %s (%s) kernel %s" % (version, board, kver))
     itb = image.make_fit(its, os.path.join(work, "perch.itb"))
     kpart = os.path.join(out_dir, image.image_name(flavour, "kpart", tag))
     cmdline = KERNEL_CMDLINE.get(flavour, DEFAULT_CMDLINE) + (" " + cmdline_extra if cmdline_extra else "")
@@ -361,29 +452,33 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
     if os.path.getsize(kpart) > KERN_MIB << 20:
         raise SystemExit("kpart larger than the %d MiB kernel partition" % KERN_MIB)
 
-    # ---- state partition (FAT) and GPT image
-    state = os.path.join(work, "state.img")
-    if os.path.exists(state):
-        os.unlink(state)
-    subprocess.run(["mkfs.vfat", "-n", "PERCHSTATE", "-C", state, str(STATE_MIB * 1024)],
-                   check=True, stdout=subprocess.DEVNULL)
+    # ---- PERCH partition, installer ISO and GPT image (design section 1)
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0")
+    perch_img, bun = make_perch_partition(work, version, bundle_trees, bin_data["sbin/kexec"], epoch)
     img = os.path.join(out_dir, image.image_name(flavour, "img", tag))
     s0 = 2048
-    kern_s, state_s = KERN_MIB * 2048, STATE_MIB * 2048
+    kern_s, perch_s = KERN_MIB * 2048, PERCH_MIB * 2048
     parts = [
         {"name": "PERCH-KERN", "type": image.CROS_KERNEL_GUID, "guid": str(uuid.uuid4()), "start": s0,
          "size": kern_s, "attrs": image.cros_attrs(15, 0, True), "data": kpart},
-        {"name": "PERCH-STATE", "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
-         "start": s0 + kern_s, "size": state_s, "data": state},
+        {"name": "PERCH", "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
+         "start": s0 + kern_s, "size": perch_s, "data": perch_img},
     ]
-    end = s0 + kern_s + state_s
-    if iso:
+    end = s0 + kern_s + perch_s
+    iso_info = None
+    if iso_path:
         # a third partition holding the ISO as it is: Perch and the installer mount it from there
+        iso_bytes = image.check_iso(iso_path)
         iso_s = (iso_bytes + (1 << 20) - 1) // (1 << 20) * 2048
-        parts.append({"name": "PERCH-ISO", "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
-                      "start": end, "size": iso_s, "data": iso})
+        pname = "PERCH-ISO" if iso else "DEBIAN-ISO"
+        parts.append({"name": pname, "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
+                      "start": end, "size": iso_s, "data": iso_path})
         end += iso_s
-        log("partition 3: %s (%.0f MiB)" % (os.path.basename(iso), iso_bytes / 1048576))
+        iso_info = {"file": os.path.basename(iso_path), "bytes": iso_bytes,
+                    "sha256": debs.sha256_file(iso_path), "partition": pname}
+        log("partition 3: %s as %s (%.0f MiB)" % (os.path.basename(iso_path), pname, iso_bytes / 1048576))
+    else:
+        log("no installer ISO on this image")
     size = (end + 2048) * 512
     image.write_gpt_image(img, parts, size)
     show = subprocess.run(["cgpt", "show", img], capture_output=True, text=True)
@@ -404,8 +499,12 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
         "kern_partuuid": parts[0]["guid"], "packages": manifest,
         "standard_dtb": standard, "bundled_debian_dtbs": bundled, "debian_dtb_packages": debian_pkgs,
     }
-    if iso:
-        info["iso"] = {"file": os.path.basename(iso), "bytes": iso_bytes, "sha256": debs.sha256_file(iso)}
+    info["version"] = version
+    info["bundle"] = {"name": bun["name"], "version": bun["version"], "sqfs_bytes": bun["sqfs_bytes"],
+                      "sqfs_sha256": bun["sqfs_sha256"], "files": bun["contents"]}
+    info["iso"] = iso_info
+    info["partitions"] = [{"num": i + 1, "name": p["name"], "start": p["start"], "size": p["size"]}
+                          for i, p in enumerate(parts)]
     with open(os.path.join(out_dir, image.image_name(flavour, "json", tag)), "w") as f:
         json.dump(info, f, indent=1)
     log("wrote %s (%d MiB) in %.0f s" % (img, size >> 20, time.time() - t0))

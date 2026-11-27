@@ -17,9 +17,11 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
 
-**Status: in development.** First device: HP Chromebook 11a (MT8183). See [docs/PLAN.md](docs/PLAN.md).
-Phase 0 (text menu, feasibility test on real hardware): [docs/PHASE0.md](docs/PHASE0.md);
-`bin/perch build` makes `out/perch-kukui-chromebook.img`, `bin/perch test` boots it in QEMU.
+**Status: in development, version 0.1.0.** First device: HP Chromebook 11a (MT8183). See
+[docs/PLAN.md](docs/PLAN.md); the feasibility tests on real hardware are in [docs/PHASE0.md](docs/PHASE0.md).
+`bin/perch build` makes `out/perch-kukui-chromebook.img`; `bin/perch test` and `python3 -m perch.v0test`
+boot it in QEMU. **The graphical menu, the self-install and the update have so far run only in QEMU, not on a
+Chromebook.**
 
 ## Your Linux stays independent of Perch
 
@@ -95,14 +97,16 @@ USB, booting your Linux) and what did not. Reports from other models are what tu
 
 ## Install
 
-> Screenshots below are added as each step is built; until then the steps describe the plan.
+> The screenshots are from the QEMU test machine (1280x800), not from a Chromebook.
 
 ### What you need
 
-* An ARM Chromebook (see [docs/PLAN.md](docs/PLAN.md) for the models being tested).
-* A USB stick (any size, 1 GB is plenty) for Perch, and another one for the installer of your Linux
-  (or one stick, used twice).
-* Your files backed up: turning on developer mode erases the Chromebook's local data.
+* An ARM Chromebook (see [docs/PLAN.md](docs/PLAN.md) for the models being tested; today the image is built
+  for the MT8183 "kukui" family).
+* A USB stick or USB SSD of 2 GB or more for Perch. The Debian 13 network installer is already on it.
+* For another distro: a second stick with that distro's installer ISO.
+* Your files backed up: turning on developer mode erases the Chromebook's local data, and installing Perch
+  erases the internal disk.
 
 ### 1. Turn on developer mode (once)
 
@@ -133,54 +137,76 @@ sudo crossystem dev_boot_usb=1
 
 ### 3. Write Perch to a USB stick
 
-Get `perch-<version>.img` (build it with `perch build`, or download a release) and write it with
-GNOME Disks ("Restore Disk Image"), balenaEtcher, or:
+Build the image on a Linux PC (packages: `u-boot-tools vboot-kernel-utils cgpt squashfs-tools lz4 zstd
+device-tree-compiler clang lld`):
 
-```
-sudo dd if=perch-<version>.img of=/dev/sdX bs=4M conv=fsync status=progress
+```bash
+bin/perch build
 ```
 
-`/dev/sdX` is the USB stick, not your PC's disk; check with `lsblk` first.
+The build downloads what it needs, including the Debian 13.8.0 arm64 network installer (it uses your copy in
+`~/Downloads` if there is one) and checks it against a pinned SHA256. Write
+`out/perch-kukui-chromebook.img` (about 900 MB) to the stick with GNOME Disks ("Restore Disk Image"),
+balenaEtcher, or:
+
+```bash
+sudo dd if=out/perch-kukui-chromebook.img of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+`/dev/sdX` is the USB stick, not your PC's disk; check with `lsblk` first. Everything on it is erased.
 
 ### 4. Boot Perch
 
 Plug the stick into the Chromebook, power on, and press **Ctrl+U** at the "OS verification is off"
-screen. The Perch menu appears.
+screen. (Ctrl+U, never Space.) The Perch menu appears:
 
-![Perch's phase 0 text menu in the QEMU test machine, listing the Ubuntu installer](docs/screenshots/qemu-perch-menu-ubuntu-iso.png)
+![Perch's menu started from USB: Install Perch to this Chromebook, the built-in Debian installer, More](docs/screenshots/v0-usb-menu.png)
 
-*The current text menu, photographed in the QEMU test machine (not on a Chromebook). The graphical menu
-comes later.*
-
-(Remember: Ctrl+U, never Space, at that screen.)
+Choose with the arrow keys, the touchpad or a mouse, and press Enter. **More >** (or the right arrow) opens
+an item's other choices. **More...** holds rescue, settings, information, reboot and power off.
 
 ### 5. Install Perch to the internal disk
 
-In the menu, choose **Install Perch to this Chromebook**. Perch shows the internal disk and every
-partition that will be deleted (ChromeOS included). Type `ERASE` and confirm. Perch copies itself,
-checks the copy, and asks you to remove the stick and restart.
+Choose **Install Perch to this Chromebook**. Perch shows the internal disk and what is on it, and asks you
+to type `ERASE` and then `yes`. **This erases the whole internal disk, ChromeOS included.**
 
-*(screenshots: disk warning, confirmation, progress, done)*
+![The warning: the disk, its partitions, the new layout, and the request to type ERASE](docs/screenshots/v0-install-warning.png)
 
-From now on the Chromebook boots Perch from its internal disk; the Perch USB stick is no longer needed.
+Perch writes two kernel partitions (one for later updates), its data partition and the Debian installer,
+checks every copy, and leaves the rest of the disk free for your Linux.
+
+![Progress, checks and the request to remove the stick](docs/screenshots/v0-install-done.png)
+
+Remove the stick, press Enter, and at the "OS verification is off" screen press **Ctrl+D**. Perch now starts
+from the internal disk; the stick is no longer needed:
+
+![Perch's menu started from the internal disk](docs/screenshots/v0-internal-menu.png)
+
+**Updating Perch later:** boot a stick with a newer Perch; the menu offers "Update Perch on this
+Chromebook". It erases nothing: the new version goes to the second kernel partition, is tried once, and the
+old one starts again if it fails.
 
 ### 6. Install your Linux
 
-Write your distro's normal installer (ISO) to a USB stick, plug it in, and pick it in the Perch menu
-("Install Ubuntu", "Install Debian", ...). Install to the free space on the internal disk, as on any PC.
+* **Debian 13:** choose **Install Debian 13** (built in). It is Debian's own network installer, so **the
+  bundled Debian installer needs a network connection; on Chromebooks where its Wi-Fi does not work, use a
+  full installer ISO on a USB stick.** Install into the free space of the internal disk and leave the
+  partitions named `PERCH...` and `DEBIAN-ISO` alone. If the installer says it cannot install a boot
+  loader, continue: that is expected, Perch is the boot loader.
+* **Another distro:** write its installer ISO to a second USB stick, plug it in, and choose it in the Perch
+  menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC.
 
 ![The Ubuntu 26.04.1 desktop installer, started by Perch in the QEMU test machine](docs/screenshots/qemu-ubuntu-installer.png)
 
-*The Ubuntu 26.04.1 desktop installer, started from the Perch menu in the QEMU test machine (not on a
-Chromebook). Installing to the disk from there is not tested yet.*
+*The Ubuntu 26.04.1 desktop installer, started from an earlier Perch menu in the QEMU test machine.
+Installing to the disk from there is not tested yet.*
 
 ### 7. Use it
 
-After the install, the menu lists your system (with its own boot menu entries, e.g. older kernels).
-Pick a default and a timeout in **Settings**; from then on the Chromebook starts straight into your
-Linux after a short countdown.
-
-*(screenshot: menu with the installed system, Settings)*
+After the install, the menu lists your system by name; its other kernels and recovery entries are under
+**More >**. Once a system is installed, Perch starts the last one you used after 5 seconds; press Esc or an
+arrow key to stop the countdown. **More... → Settings** chooses the default system and the countdown (or
+turns it off).
 
 ### Undo: back to ChromeOS
 

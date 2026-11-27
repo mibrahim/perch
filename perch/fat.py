@@ -348,6 +348,8 @@ def make_fat32(path, size_bytes, label, files, volume_id=0x50455243, mtime=0, se
             f.seek((data_start + (node.clusters[0] - 2) * spc) * SECTOR)
             f.write(blob)
         for node in files_nodes:
+            if not node.clusters:
+                continue                        # empty file: no data
             f.seek((data_start + (node.clusters[0] - 2) * spc) * SECTOR)
             _copy_into(f, node.src, node.size)
     return path

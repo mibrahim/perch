@@ -43,6 +43,7 @@ HOST_TOOLS = {
     "vbutil_kernel": "vboot-kernel-utils",
     "cgpt": "cgpt",
     "mkfs.vfat": "dosfstools",
+    "mksquashfs": "squashfs-tools",
 }
 
 
