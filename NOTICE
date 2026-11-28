@@ -15,6 +15,10 @@ project's releases and checked against a pinned SHA256.
 The graphical boot menu (menu/) is built on LVGL 9.6.0 (MIT license, Copyright LVGL Kft),
 vendored in menu/lvgl/ with its licence files and linked statically into "perch-gui"; no other
 library is linked into it. See menu/README.md.
+Its built-in fonts, which the menu uses, are made from Montserrat (Copyright The Montserrat Project
+Authors, OFL-1.1) and Font Awesome Free (Copyright Fonticons, Inc., OFL-1.1).
+
+See CREDITS.md for the projects Perch is built on and what each one does.
 
 The standard image also carries, unchanged, the Debian 13.8.0 arm64 network installer ISO
 (downloaded from Debian or copied from your own download and checked against a pinned SHA256);

@@ -266,6 +266,13 @@ turns it off).
 Make a ChromeOS recovery USB with Google's Chromebook Recovery Utility on another computer and boot
 it (Esc + Refresh + Power). This restores ChromeOS and removes Perch.
 
+## Credits
+
+Perch stands on other people's work: [hexdump0815's kernel](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)
+runs it on the HP 11a, [LVGL](https://lvgl.io) draws the menu, kexec-tools starts your system, and
+BusyBox, ChromiumOS vboot and Debian supply the rest. See [CREDITS.md](CREDITS.md) for the full list
+and what each one does.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The repository holds source only. Images
