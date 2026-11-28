@@ -17,12 +17,19 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
 
-**Status: in development, version 0.1.8.** First device: HP Chromebook 11a (MT8183). See
-[docs/PLAN.md](docs/PLAN.md); the feasibility tests on real hardware are in [docs/PHASE0.md](docs/PHASE0.md).
-`bin/perch build` makes `out/perch-kukui-chromebook.img`; `bin/perch test` and `python3 -m perch.v0test`
-boot it in QEMU. On the HP 11a, Install Perch, starting from the internal drive, updating, the built-in
-Debian installer and starting the installed Debian have worked (up to 0.1.3). **Ubuntu 26.04 shows a black
-screen there** ([notes](docs/UBUNTU-11A.md)); newer features have so far run only in QEMU.
+**Status: in development, version 0.1.8.** One Chromebook works end to end: the **HP Chromebook 11a**
+(MT8183, "kukui"). On it, tested on the real machine:
+
+| | HP Chromebook 11a |
+|---|---|
+| Perch from a USB stick, graphical menu, keyboard | works |
+| Install Perch to the internal drive (eMMC), start from it without the stick | works |
+| Update Perch from a newer stick, without erasing | works |
+| Install Debian 13 with the built-in installer, then start it through Perch | works (Xfce desktop, Wi-Fi) |
+| Ubuntu 26.04 installers (Server and Desktop) | black screen after the handover, under investigation ([notes](docs/UBUNTU-11A.md)) |
+| Repair, the lite image, the large countdown, log capture (`g`) | tested in QEMU only so far |
+
+Plans and design: [docs/PLAN.md](docs/PLAN.md); the first hardware experiments: [docs/PHASE0.md](docs/PHASE0.md).
 
 ## Your Linux stays independent of Perch
 
@@ -40,19 +47,20 @@ Perch is only the doorway. When you pick a system, Perch reads **that system's o
   future filesystem or kernel format a distro starts using, or a fix. Updating is optional and safe
   (the new version is tried once; if it fails, the old one boots).
 
-Perch's own kernel comes from Debian stable, because Perch has to run on the Chromebook before any
-distro is installed. That choice does not limit which distro you run.
+Perch needs its own kernel, because it has to run on the Chromebook before any distro is installed. On
+kukui that is a Chromebook-tuned build (Linux 6.18, from
+[hexdump0815's MT81xx kernels](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)), pinned
+by SHA256 and downloaded at build time: the 11a's firmware refuses kernels larger than about 32 MiB
+unpacked, which rules out Debian's stock arm64 kernels. Perch's kernel does not limit which distro you run;
+each distro boots its own kernel.
 
 ## Compatibility
 
-Perch comes as two images: **`perch-arm64`** for 64-bit ARM Chromebooks and **`perch-armhf`** for
-32-bit ones. "Kernel support" means the Debian kernel Perch uses ships the board's device trees and
-drivers; "Tested" means someone booted Perch on that hardware.
-
-**Chromebook QEMU testing:** every build of both images is booted in an emulated Chromebook in QEMU
-(`perch test`): `perch-arm64` on a 64-bit ARM machine (Cortex-A53) and `perch-armhf` on a 32-bit one
-(Cortex-A15, once that image exists). Firmware loads the Perch kernel partition the way a Chromebook does,
-and the test disks hold an installed Linux and a distro installer.
+Today Perch is built for one family, **kukui** (`out/perch-kukui-chromebook.img`). Other 64-bit families
+and a 32-bit image are planned. "Kernel support" says which kernels carry the board's device trees and
+drivers; for the untested rows it is what the kernel supports on paper, and the firmware's kernel-size limit
+(see above) may still require a Chromebook-tuned kernel. "Tested" means someone booted Perch on that
+hardware.
 
 The following tables list testing on **real hardware**. If you tested Perch on a Chromebook, please let us
 know your results, whether it worked or not.
@@ -61,7 +69,7 @@ know your results, whether it worked or not.
 
 | Family | Chip | Example models | Kernel support | Tested |
 |---|---|---|---|---|
-| kukui | MediaTek MT8183 | HP Chromebook 11a, Lenovo IdeaPad Duet | Debian 6.12 and 7.3 (backports) | in progress (HP 11a) |
+| kukui | MediaTek MT8183 | HP Chromebook 11a, Lenovo IdeaPad Duet | Chromebook kernel 6.18 (hexdump0815) | **works** (HP 11a: Perch, Debian 13); Duet not yet |
 | oak / elm | MediaTek MT8173 | Acer Chromebook R13 | Debian 6.12 and 7.3 | not yet |
 | gru | Rockchip RK3399 | Samsung Chromebook Plus, Asus Chromebook Flip C101PA | Debian 6.12 and 7.3 | not yet |
 | trogdor | Qualcomm SC7180 | Lenovo IdeaPad Duet 5, HP Chromebook x2 11 | Debian 6.12 and 7.3 | not yet |
@@ -87,10 +95,13 @@ On the newer MediaTek chips (corsola, asurada, cherry, geralt), the kernel's sup
 ### How Perch is tested
 
 * **Real hardware:** the only device the maintainer has is the **HP Chromebook 11a** (kukui, MT8183), so
-  that is the only model tested on real hardware. Every other row is based on what the Debian kernel
-  supports, not on a test.
-* **QEMU:** checks the menu, the disk scan and the handoff on every build, but not real Chromebook
-  hardware (display panels, keyboards, Wi-Fi chips).
+  that is the only model tested on real hardware. Every other row is based on kernel support, not on a test.
+* **QEMU:** an emulated 64-bit ARM machine boots the Perch image with its kernel partition loaded the way a
+  Chromebook's firmware does, and runs scripted stages: the menu, installing Perch to a virtual internal
+  disk, starting from it, updates and failed updates, repair, and full Debian installs that are then started
+  through Perch (`python3 -m perch.v0test`; `--core` runs the quick set). QEMU cannot check real Chromebook
+  hardware: the firmware's own checks, display panels, keyboards, Wi-Fi chips. Several bugs so far showed
+  up only on the 11a, which is why hardware results are listed separately.
 
 **Testers wanted.** If you have another ARM Chromebook, please try Perch and open an issue with the
 model, its board name (shown in Perch's menu), what worked (display, keyboard, touchpad, internal disk,
@@ -98,7 +109,8 @@ USB, booting your Linux) and what did not. Reports from other models are what tu
 
 ## Install
 
-> The screenshots are from the QEMU test machine (1280x800), not from a Chromebook.
+> The menu screenshots are from the QEMU test machine (1280x800); the Debian desktop photo is from the
+> real HP 11a.
 
 ### What you need
 
@@ -197,7 +209,8 @@ old one starts again if it fails.
 
 * **Debian 13:** choose **Install Debian 13** (built in). It is Debian's own network installer, so **the
   bundled Debian installer needs a network connection; on Chromebooks where its Wi-Fi does not work, use a
-  full installer ISO on a USB stick.** At partitioning choose **Guided - use the largest continuous free
+  full installer ISO on a USB stick.** On the HP 11a the Wi-Fi works; when the installer asks for missing
+  firmware files `ath10k/cal-sdio-…` and `pre-cal-sdio-…`, answer **No** (they are optional). At partitioning choose **Guided - use the largest continuous free
   space**, never the entire disk, and leave the partitions named `PERCH...` and `DEBIAN-ISO` alone. If the
   installer says it cannot install a boot loader, continue: that is expected, Perch is the boot loader.
 * **Another distro:** write its installer ISO to a second USB stick, plug it in, and choose it in the Perch
@@ -256,5 +269,6 @@ it (Esc + Refresh + Power). This restores ChromeOS and removes Perch.
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The repository holds source only. Images
-made by `perch build` also contain GPL-2.0 software (Linux, BusyBox, kexec-tools) downloaded from
-Debian at build time, under its own license.
+made by `perch build` also contain software downloaded at build time under its own licenses: GPL-2.0 Linux
+(the kukui kernel from hexdump0815's builds), BusyBox and kexec-tools from Debian packages, and the
+unmodified Debian 13 network installer ISO.
