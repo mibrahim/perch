@@ -1,4 +1,5 @@
 <p align="center"><img src="graphics/logo-512.webp" alt="Perch - ARM Chromebook Linux Loader" width="360"></p>
+<p align="center"><b>🌐 <a href="https://mibrahim.github.io/perch">mibrahim.github.io/perch</a></b> · <a href="https://github.com/mibrahim/perch/releases/latest">Download</a></p>
 
 # Perch – ARM Chromebook Linux Loader
 
@@ -32,7 +33,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 | Repair, the lite image, the large countdown, log capture (`g`) | works |
 | Rescue login, from the stick and from the internal drive | works |
 
-Website: [mibrahim.github.io/perch](https://mibrahim.github.io/perch). Plans and design: [designdocs/PLAN.md](designdocs/PLAN.md); the first hardware experiments: [designdocs/PHASE0.md](designdocs/PHASE0.md).
+Plans and design: [designdocs/PLAN.md](designdocs/PLAN.md); the first hardware experiments: [designdocs/PHASE0.md](designdocs/PHASE0.md).
 
 ## Your Linux stays independent of Perch
 
