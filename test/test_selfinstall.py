@@ -565,6 +565,57 @@ class SelfInstallTest(unittest.TestCase):
         out = self.run_ash("echo OFFER=$(install_offer)\n", version="0.1.0 (kukui)")
         self.assertIn("OFFER=update 0.0.1 0.1.0 mmcblk0", out)
 
+    # ---------------------------------------------------------------- repair
+    LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"  # what Debian's guided partitioning leaves
+
+    def repair_target(self, slot_a, slot_b, types=KERNEL):
+        self.sysfs_default()
+        self.build_src("0.1.0")
+        self.build_installed_target("0.1.0", slot_a=slot_a, slot_b=slot_b)
+        for n in (1, 2):
+            subprocess.run([CGPT, "add", "-i", str(n), "-t", types, self.tgt], check=True, capture_output=True)
+
+    def repair(self, stdin="yes\n\n"):
+        regions = [(2048, K), (10240, K), (18432, P), (ISO_T, I)]
+        before = [region(self.tgt, *r) for r in regions]
+        out = self.run_ash("echo OFFER=$(install_offer)\nrepair_perch; echo RC=$?\necho AFTER=$(install_offer)\n",
+                           stdin=stdin, version="0.1.0 (kukui)")
+        self.assertEqual([region(self.tgt, *r) for r in regions], before, "the repair changes only the table")
+        p = parts(self.tgt)
+        return out, (p["PERCH-KERN-A"]["type"], p["PERCH-KERN-B"]["type"]), self.slot_flags()
+
+    def test_repair_marks_the_kernel_partitions_again_and_keeps_good_flags(self):
+        self.repair_target((1, 0, 1), (2, 0, 1), types=self.LINUX)
+        out, types, got = self.repair()
+        self.assertIn("OFFER=repair mmcblk0", out)
+        self.assertIn("RC=0", out)
+        self.assertIn("REBOOT", out)
+        self.assertEqual(types, (KERNEL, KERNEL))
+        self.assertEqual(got, ((1, 0, 1), (2, 0, 1)))  # the newer slot B stays in front
+
+    def test_repair_of_boot_flags(self):
+        for before, after in (
+                (((0, 0, 1), (0, 0, 0)), ((2, 0, 1), (0, 0, 0))),  # what 0.1.0 and 0.1.1 left behind
+                (((0, 0, 1), (0, 0, 1)), ((2, 0, 1), (1, 0, 1))),
+                (((0, 0, 0), (0, 0, 1)), ((0, 0, 0), (2, 0, 1))),  # A never worked: it is not called successful
+                (((0, 0, 0), (0, 0, 0)), ((2, 1, 0), (0, 0, 0)))):  # nothing proven: A is tried once
+            with self.subTest(before=before):
+                self.repair_target(*before)
+                out, types, got = self.repair()
+                self.assertIn("OFFER=repair mmcblk0", out)
+                self.assertIn("RC=0", out)
+                self.assertEqual(got, after)
+
+    def test_repair_asks_first_and_is_not_offered_to_a_good_disk(self):
+        self.repair_target((0, 0, 1), (0, 0, 0), types=self.LINUX)
+        out, types, got = self.repair(stdin="no\n")
+        self.assertIn("Nothing changed.", out)
+        self.assertEqual((types, got), ((self.LINUX, self.LINUX), ((0, 0, 1), (0, 0, 0))))
+        self.repair_target((2, 0, 1), (1, 0, 1))
+        out, _types, _got = self.repair()
+        self.assertNotIn("OFFER=repair", out)
+        self.assertIn("needs no repair", out)
+
     def test_update_failure_leaves_flags_unchanged(self):
         self.sysfs_default()
         self.build_src("0.1.0")

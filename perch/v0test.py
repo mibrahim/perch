@@ -54,11 +54,21 @@ GUEST_HOST = "10.0.2.2"  # the host as seen from QEMU's user networking
 EDIT_RE = r"Command line \(empty line keeps it\):\r?\n  (?P<shown>[^\r\n]*)\r?\n> "
 KERNEL_HANDOVER_RE = r"kexec: loaded|kexec -l failed|Boot failed"
 
-STAGE_ORDER = ["usb", "install", "internal", "debian", "boot-debian", "fallback", "states"]
+STAGE_ORDER = ["usb", "install", "internal", "repair", "debian-stick", "debian", "boot-debian", "fallback",
+               "states"]
+ON_REQUEST = ("debian-stick",)  # not part of a run of all stages: it installs a system, as "debian" does
 STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
-                 "f": "fallback", "b2": "states"}
+                 "f": "fallback", "b2": "states", "r": "repair"}
 DEBIAN_INSTALLER = r"^Install Debian 13"
 DEBIAN_SYSTEM = r"^Debian 13(?![\w.])"
+LINUX_DATA_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"  # what Debian's guided partitioning leaves
+# damage name -> (cgpt arguments per kernel partition number, boot flags after the repair)
+DAMAGE = {
+    "types": ({1: ["-t", LINUX_DATA_GUID], 2: ["-t", LINUX_DATA_GUID]},
+              {"PERCH-KERN-A": (2, 0, 1), "PERCH-KERN-B": (1, 0, 1)}),
+    "priorities": ({1: ["-P", "0", "-T", "0", "-S", "1"], 2: ["-P", "0", "-T", "0", "-S", "0"]},
+                   {"PERCH-KERN-A": (2, 0, 1), "PERCH-KERN-B": (0, 0, 0)}),
+}
 GTK_COLOURS = 200  # the installer's banner has more; a text console has a handful
 
 
@@ -262,6 +272,11 @@ def kernel_flags(path):
     """{GPT name: (priority, tries, successful)} of the ChromeOS kernel partitions."""
     return {p["name"]: flags_of(p["attrs"]) for p in image.read_gpt(path)["parts"]
             if p["type"] == image.CROS_KERNEL_GUID}
+
+
+def _copy_sparse(src, dst):
+    """A copy of a disk image that keeps its holes."""
+    subprocess.run(["cp", "--sparse=always", src, dst], check=True)
 
 
 def part_sha(path, part):
@@ -719,8 +734,75 @@ def start_internal(run, st, name, nth, slot, flags):
     run.check(st, "start %d: boot flags afterwards %s" % (nth, flags), got == flags, str(got))
 
 
-def stage_debian(run):
-    st = "debian"
+def stage_repair(run):
+    """The installed disk damaged so that the firmware starts nothing, repaired from the stick, and
+    started again. The disk is put back as it was afterwards."""
+    st = "repair"
+    run.forget(st)
+    _require_file(run.internal, "the internal disk", "stage install")
+    if not run.stage_passed("internal"):
+        raise StageFail("stage internal did not pass; run it first")
+    cgpt = shutil.which("cgpt")
+    if not cgpt:
+        raise StageFail("the repair stage needs cgpt on this computer")
+    keep = run.internal + ".before-repair"
+    _copy_sparse(run.internal, keep)
+    try:
+        for name, (damage, want) in DAMAGE.items():
+            _copy_sparse(keep, run.internal)
+            for num, args in damage.items():
+                subprocess.run([cgpt, "add", "-i", str(num)] + args + [run.internal], check=True)
+            run.check(st, "%s damaged: the firmware finds nothing to start on the disk" % name,
+                      fakefw.choose(run.internal) is None)
+            others = [p for p in image.read_gpt(run.internal)["parts"] if p["num"] > 2]
+            repair_from_stick(run, st, name)
+            got = kernel_flags(run.internal)
+            run.check(st, "%s: after the repair both are ChromeOS kernels with flags %s" % (name, want),
+                      got == want, str(got))
+            run.check(st, "%s: the other partitions' entries are unchanged" % name,
+                      [p for p in image.read_gpt(run.internal)["parts"] if p["num"] > 2] == others)
+            start_internal(run, st, "after-%s" % name, 1, "PERCH-KERN-A", want)
+    finally:
+        os.replace(keep, run.internal)
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def repair_from_stick(run, st, name):
+    boot = fakefw.boot(run.usb, run.firmware_dir("%s-%s" % (st, name)))
+    s = Session(run, st, name, boot, stick=run.usb, internal=run.internal)
+    try:
+        m = wait_menu(s)
+        top = s.con.buf[:m.end()]
+        run.check(st, "%s: the stick offers 'Repair Perch on this Chromebook', not an install" % name,
+                  "n) Repair Perch on this Chromebook" in top and "Install Perch" not in top
+                  and "Update Perch" not in top)
+        time.sleep(8)
+        s.shot("menu-%s" % name)
+        answer(s, "n\n")
+        y = s.con.wait_for(r"Type yes", 120, start=m.end())
+        if not y:
+            raise StageFail("no 'Type yes' before the repair")
+        answer(s, "yes\n")
+        done = s.con.wait_for(r"press Enter to restart", 600, start=y.end())
+        run.check(st, "%s: the repair finishes and asks to restart" % name, bool(done))
+        if not done:
+            raise StageFail("the repair did not finish")
+        time.sleep(qemutest.MENU_SETTLE)
+        answer(s, "\n")
+        run.check(st, "%s: Perch restarts after the repair" % name, s.wait_exit(600) is not None)
+    finally:
+        s.close(kill=True)
+
+
+def stage_debian_stick(run):
+    """As stage debian, with the installer from a stick of one's own: the plain Debian ISO written to a USB
+    drive beside the installed disk. Needs a work directory whose disk has no system installed yet."""
+    iso = os.path.join(os.path.dirname(run.internal), "own-stick.img")
+    _copy_sparse(os.path.join(REPO, "cache", "iso", "debian-13.8.0-arm64-netinst.iso"), iso)
+    stage_debian(run, "debian-stick", iso)
+
+
+def stage_debian(run, st="debian", stick=None):
     run.forget(st)
     _require_file(run.internal, "the internal disk", "stage install")
     if not run.stage_passed("internal"):
@@ -734,12 +816,14 @@ def stage_debian(run):
     srv.start()
     extras = installer_extras(srv.port)
     boot = fakefw.boot(run.internal, run.firmware_dir(st))
-    s = Session(run, st, "internal", boot, internal=run.internal)
+    s = Session(run, st, "internal", boot, stick=stick, internal=run.internal)
     try:
         view, entries, pos = menu_entries(s)
         s.shot("menu")
-        n, t = find_entry(entries, DEBIAN_INSTALLER)
+        n, t = find_entry(entries, DEBIAN_INSTALLER)  # groups: a stick's installer comes before the built-in
         run.check(st, "menu offers 'Install Debian 13'", n is not None)
+        if stick:
+            run.check(st, "the first installer offered is the stick's", bool(t) and "USB" in t, str(t))
         if n is None:
             raise StageFail("no installer entry")
         answer(s, "%se\n" % n)
@@ -754,6 +838,8 @@ def stage_debian(run):
         run.check(st, "Perch hands over to the installer", bool(k) and "loaded" in k.group(0))
         if not k or "loaded" not in k.group(0):
             raise StageFail("kexec did not load the installer")
+        run.check(st, "the installer is started with Perch's additions",
+                  "installer.initrd" in s.con.buf[ed.end():])
         t0 = time.time()
         next_shot = t0
         n_shot = 0
@@ -938,7 +1024,8 @@ def update_from_newer(run, st, name, old_ver, new_ver):
         s.close(kill=True)
 
 
-STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal,
+STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal, "repair": stage_repair,
+               "debian-stick": stage_debian_stick,
                "debian": stage_debian, "boot-debian": stage_boot_debian, "fallback": stage_fallback,
                "states": stage_states}
 
@@ -975,7 +1062,7 @@ def run(image_path=IMAGE_DEFAULT, stages=None, work_dir=WORK_DEFAULT, from_stage
     if fresh and os.path.isdir(work_dir):
         shutil.rmtree(work_dir)
     os.makedirs(work_dir, exist_ok=True)
-    chosen = [stage_name(s) for s in stages] if stages else list(STAGE_ORDER)
+    chosen = [stage_name(s) for s in stages] if stages else [s for s in STAGE_ORDER if s not in ON_REQUEST]
     if from_stage:
         start = STAGE_ORDER.index(stage_name(from_stage))
         chosen = [s for s in STAGE_ORDER[start:] if s in chosen or not stages]

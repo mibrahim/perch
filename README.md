@@ -17,7 +17,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
 
-**Status: in development, version 0.1.3.** First device: HP Chromebook 11a (MT8183). See
+**Status: in development, version 0.1.4.** First device: HP Chromebook 11a (MT8183). See
 [docs/PLAN.md](docs/PLAN.md); the feasibility tests on real hardware are in [docs/PHASE0.md](docs/PHASE0.md).
 `bin/perch build` makes `out/perch-kukui-chromebook.img`; `bin/perch test` and `python3 -m perch.v0test`
 boot it in QEMU. **The graphical menu, the self-install and the update have so far run only in QEMU, not on a
@@ -194,13 +194,39 @@ old one starts again if it fails.
   space**, never the entire disk, and leave the partitions named `PERCH...` and `DEBIAN-ISO` alone. If the
   installer says it cannot install a boot loader, continue: that is expected, Perch is the boot loader.
 * **Another distro:** write its installer ISO to a second USB stick, plug it in, and choose it in the Perch
-  menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC.
+  menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC. *On the HP 11a, the
+  Ubuntu 26.04 live installer started by Perch showed a black screen; not solved yet.*
 
-> **An installer from your own USB stick can stop Perch starting from the internal disk.** Debian's
-> guided partitioning turns Perch's two kernel partitions into ordinary Linux partitions; Perch prevents
-> that only in the built-in installer so far. Nothing is lost: start Perch from its USB stick, open a
-> rescue shell (More... → Text menu → `s`) and run `cgpt add -i 1 -t kernel /dev/mmcblk0` and the same
-> with `-i 2`. Do not choose "Install Perch" there, it erases the disk.
+![Debian 13 with Xfce on an HP Chromebook 11a, installed with Perch's built-in installer and started by Perch](docs/screenshots/hw-11a-debian-xfce.jpg)
+
+*Debian 13 with Xfce on the HP Chromebook 11a (photo of the real screen), installed with Perch's built-in
+installer and started by Perch, Wi-Fi working.*
+
+**Debian desktop on MediaTek Chromebooks (kukui):** if the desktop does not start and X reports "Cannot run
+in framebuffer mode. Please specify busIDs", tell X which device drives the screen. Find the card whose driver
+is `mediatek-drm` (`for c in /sys/class/drm/card?; do echo $c $(basename $(readlink -f $c/device/driver)); done`),
+then as root create `/etc/X11/xorg.conf.d/10-mediatek.conf` (use that card's number; on the HP 11a it is
+`card0`, as below, tested):
+
+```
+Section "Device"
+    Identifier "MediaTek display"
+    Driver "modesetting"
+    Option "kmsdev" "/dev/dri/card0"
+EndSection
+```
+
+and restart the login screen (`systemctl restart display-manager`). The login screen may also be on
+Ctrl+Alt+F1 rather than on the console shown after start-up.
+
+> **If Perch stops starting from the internal disk after an install**, start from the Perch USB stick and
+> choose **Repair Perch on this Chromebook**. It marks Perch's two kernel partitions again and erases
+> nothing. (Do not use "Reinstall Perch" for this: it erases the disk.)
+>
+> What can cause it: Debian's guided partitioning turns those two partitions into ordinary Linux
+> partitions. Perch prevents that in Debian installers it starts, the built-in one and Debian 13 ISOs on
+> your own stick. Ubuntu 26.04's installer keeps the type of existing partitions according to its code;
+> an install with it has not been tried. Other installers are unknown.
 
 ![The Ubuntu 26.04.1 desktop installer, started by Perch in the QEMU test machine](docs/screenshots/qemu-ubuntu-installer.png)
 

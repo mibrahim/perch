@@ -65,14 +65,14 @@ pf_name_ok() {
 pf_manifest() {
 	[ "$(head -n 1 "$1" 2>/dev/null)" = "perch-manifest 1" ] || return 1
 	[ "$(tail -n 1 "$1" 2>/dev/null)" = end ] || return 1
-	PF_LIST=""
+	PF_LIST=""; PF_VERSION=""
 	_pm_n=0; _pm_no=0
 	while IFS= read -r _pm_l || [ -n "$_pm_l" ]; do
 		_pm_no=$((_pm_no + 1))
 		[ $_pm_no -eq 1 ] && continue
 		case $_pm_l in
 			end) break;;
-			version\ [0-9]*) continue;;
+			version\ [0-9]*) PF_VERSION=${_pm_l#version }; continue;;
 		esac
 		_pm_h=${_pm_l%%  *}
 		_pm_f=${_pm_l#*  }

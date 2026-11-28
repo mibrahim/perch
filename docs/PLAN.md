@@ -365,11 +365,18 @@ Debian arm64 container/VM; decide in phase 2.
 3. **Boot from the internal disk** without the stick: menu, disk scan, boot what is found; the running
    slot marks itself successful.
 4. **Install a Linux** from the built-in Debian 13 netinst (`DEBIAN-ISO`, pinned by version and SHA256) or
-   from any installer on a USB stick, and boot the installed system through Perch. Perch appends two files
-   to the built-in installer's initramfs: one makes it find its media in a partition of the internal disk,
-   one keeps the ChromeOS kernel partitions marked (guided partitioning otherwise takes the mark off, and
-   the firmware no longer starts the disk). Never a preseed file there: d-i then runs on one console only,
-   the serial port on a Chromebook. Installers from a USB stick do not get these files yet.
+   from any installer on a USB stick, and boot the installed system through Perch. Perch appends small
+   archives to a Debian installer's initramfs (files under `install.a64`): every one gets a partman script
+   that keeps ChromeOS kernel partitions marked (guided partitioning otherwise takes the mark off, and the
+   firmware no longer starts the disk); one started from `DEBIAN-ISO` also gets the media search that finds
+   a partition of the internal disk. Never a preseed file there: d-i then runs on one console only, the
+   serial port on a Chromebook. The paths are those of Debian 13's installer (merged `/usr`).
+   Ubuntu 26.04.1's installer (curtin) takes `partition_type` from the probed disk for partitions it keeps,
+   so by its code it leaves them as they are; not tried.
+5. **Repair** (from a stick): a Perch found by its partition names and bundle, whose kernel partitions
+   have another type or no flags the firmware would act on, is offered "Repair Perch on this Chromebook":
+   type ChromeOS kernel; flags kept when one slot can be started, else the successful slot in front, and a
+   slot that never was successful is only tried.
 
 The menu (v0): one line per installed system and per installer, grouped by drive (internal, SD, USB),
 then the built-in installer, then "More..."; everything else (other modes and kernels, rescue, settings,

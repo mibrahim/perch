@@ -16,7 +16,7 @@
 # ("-" for none). The default entry's number is the item's key on the main page.
 #
 # Variables set here: HAVE_SYS (1 when an installed system exists), DEF_N and DEF_NAME (the default entry),
-# WAIT_SECS (the countdown, 0 = off), OFFER_KIND and OFFER_LABEL (install, update or reinstall), RESCUE_N (the
+# WAIT_SECS (the countdown, 0 = off), OFFER_KIND and OFFER_LABEL (install, update, repair or reinstall), RESCUE_N (the
 # bundled ISO's rescue entry), MORE_ID and SET_ID (the More and Settings pages, submenu ids).
 
 # ------------------------------------------------------------------ names and drives
@@ -164,7 +164,7 @@ group_items() {
 	return 0
 }
 
-# install_offer (selfinstall.sh) once per scan: install, update OLD NEW DISK, reinstall, or nothing
+# install_offer (selfinstall.sh) once per scan: install, update OLD NEW DISK, repair DISK, reinstall, nothing
 offer_set() {
 	OFFER_KIND=""; OFFER_LABEL=""
 	[ "$INSTALLED" = 0 ] && have_fn install_offer || return 0
@@ -172,6 +172,7 @@ offer_set() {
 	case $1 in
 	install) OFFER_KIND=install; OFFER_LABEL="Install Perch to this Chromebook";;
 	update) OFFER_KIND=update; OFFER_LABEL="Update Perch on this Chromebook ($2 -> $3)";;
+	repair) OFFER_KIND=repair; OFFER_LABEL="Repair Perch on this Chromebook";;
 	reinstall) OFFER_KIND=reinstall; OFFER_LABEL="Reinstall Perch (erases the internal disk)";;
 	esac
 }
@@ -435,7 +436,7 @@ info() {
 }
 
 # ------------------------------------------------------------------ the graphical menu's model
-# The model (design section 8) on stdout: H (headings), I (items), D (the default). No status lines: warnings
+# The model (design section 8) on stdout: V (versions), H (headings), I (items), D (the default). No status lines: warnings
 # go to perch.log and the Information screen.
 menu_model() { model_records | model_ascii; }
 
@@ -448,10 +449,22 @@ model_ascii() {
 	sed -e "$_ma" -e "$_mq" -e 's/[^[:blank:] -~]\{1,\}/?/g'
 }
 
+# V: the running Perch's version (its bundle's manifest) and, on a stick, the version installed on an
+# internal disk, or nothing.
+title_record() {
+	tr_inst=""
+	if [ "$INSTALLED" = 0 ] && have_fn perch_installed && si_is_usb "$OWN_DISK" && perch_installed >/dev/null 2>&1
+	then tr_inst=$PI_VERSION; fi
+	tr_ver=${PERCH_BUNDLE_VERSION:-${VERSION%% *}}
+	printf 'V\t%s\t%s\n' "$tr_ver" "$tr_inst"
+}
+
 model_records() {
+	title_record
 	case $OFFER_KIND in
 	install) printf 'I\t0\tn\t%s\tCopies Perch to the internal disk, which is erased. You confirm first.\t0\n' "$OFFER_LABEL";;
 	update) printf 'I\t0\tn\t%s\tUpdates Perch only; your systems and files stay. You confirm first.\t0\n' "$OFFER_LABEL";;
+	repair) printf 'I\t0\tn\t%s\tLets the laptop start Perch from its disk again. Erases nothing. You confirm first.\t0\n' "$OFFER_LABEL";;
 	esac
 	mm_h=""
 	while IFS='	' read -r mm_hd mm_def mm_sub mm_cnt mm_name mm_det mm_kind mm_rid; do

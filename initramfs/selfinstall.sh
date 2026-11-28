@@ -5,8 +5,9 @@
 # initramfs/init after init's functions are defined. It defines functions and default settings only.
 #
 # For init:
-#   install_offer     prints "install", "update OLD NEW DISK", "reinstall" or nothing (menu command n)
-#   perch_installed   sets PI_DISK PI_VERSION PI_SLOT PI_NUM_A PI_NUM_B PI_NUM_P; returns 0 when an
+#   install_offer     prints "install", "update OLD NEW DISK", "repair DISK", "reinstall" or nothing (command n)
+#   repair_perch      from this USB stick: kernel types and boot flags of a Perch that cannot be started
+#   perch_installed   sets PI_DISK PI_VERSION PI_SLOT PI_NUM_A PI_NUM_B PI_NUM_P PI_BROKEN; returns 0 when an
 #                     internal disk holds a valid Perch (only reads, never writes)
 #   install_perch     the ERASE flow, for "Install Perch" and "Reinstall Perch"; returns 0 when installed
 #   update_perch      try-once update from this USB stick; erases nothing; returns 0 when set
@@ -328,8 +329,15 @@ si_stop_saves() { # the delayed log save must not run while disks are touched
 }
 
 # ------------------------------------------------------------------ detection
+si_bootable() { # NODE NUMBER: true when the firmware would start this kernel partition (type aside)
+	set -- $(si_flags "$1" "$2")
+	[ "${1:-0}" -gt 0 ] && { [ "${3:-0}" = 1 ] || [ "${2:-0}" -gt 0 ]; }
+}
+
+# Perch is known by its partition names and a valid bundle, not by partition types: an installer may have
+# changed those. PI_BROKEN says why the firmware cannot start it, and is empty when it can.
 perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid Perch
-	PI_DISK=""; PI_VERSION=""; PI_SLOT=""; PI_NUM_A=""; PI_NUM_B=""; PI_NUM_P=""
+	PI_DISK=""; PI_VERSION=""; PI_SLOT=""; PI_NUM_A=""; PI_NUM_B=""; PI_NUM_P=""; PI_BROKEN=""
 	for _pi_s in "$SI_SYS"/*; do
 		[ -e "$_pi_s" ] || continue
 		_pi_d=${_pi_s##*/}
@@ -340,9 +348,6 @@ perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid P
 		_pi_b=$(si_find "$_pi_n" -l PERCH-KERN-B)
 		_pi_p=$(si_find "$_pi_n" -l PERCH)
 		[ -n "$_pi_a" ] && [ -n "$_pi_b" ] && [ -n "$_pi_p" ] || continue
-		[ "$(si_field "$_pi_n" "$_pi_a" -t)" = "$SI_TYPE_KERNEL" ] || continue
-		[ "$(si_field "$_pi_n" "$_pi_b" -t)" = "$SI_TYPE_KERNEL" ] || continue
-		[ "$(si_field "$_pi_n" "$_pi_p" -t)" = "$SI_TYPE_DATA" ] || continue
 		# the proof: the PERCH partition, mounted read-only, has a current bundle with a valid manifest
 		_pi_dir=$RUN/probe
 		rm -rf "$_pi_dir"; mkdir -p "$_pi_dir" || continue
@@ -367,14 +372,22 @@ perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid P
 		fi
 		PI_DISK=$_pi_d; PI_VERSION=$_pi_ver; PI_SLOT=$_pi_slot
 		PI_NUM_A=$_pi_a; PI_NUM_B=$_pi_b; PI_NUM_P=$_pi_p
+		if ! si_bootable "$_pi_n" "$_pi_a" && ! si_bootable "$_pi_n" "$_pi_b"; then
+			PI_BROKEN="neither kernel partition has boot flags that start it"
+		fi
+		if [ "$(si_field "$_pi_n" "$_pi_a" -t)" != "$SI_TYPE_KERNEL" ] ||
+		   [ "$(si_field "$_pi_n" "$_pi_b" -t)" != "$SI_TYPE_KERNEL" ]; then
+			PI_BROKEN="its kernel partitions are not marked as ChromeOS kernels${PI_BROKEN:+, and $PI_BROKEN}"
+		fi
 		return 0
 	done
 	return 1
 }
 
-install_offer() { # prints "install", "update OLD NEW DISK", "reinstall", or nothing
+install_offer() { # prints "install", "update OLD NEW DISK", "repair DISK", "reinstall", or nothing
 	si_is_usb "$OWN_DISK" || return 0
 	if perch_installed; then
+		[ -z "$PI_BROKEN" ] || { echo "repair $PI_DISK"; return 0; }
 		_io_c=$(si_vercmp "$(si_own_version)" "$PI_VERSION")
 		if [ "$_io_c" = 1 ] && [ -n "$PI_SLOT" ]; then
 			echo "update $PI_VERSION $(si_own_version) $PI_DISK"
@@ -574,6 +587,63 @@ install_perch() { # the ERASE flow for "Install Perch" and "Reinstall Perch"; re
 	read_choice ""
 	[ "$CHOICE" = yes ] || { out "Nothing changed."; return 1; }
 	si_write "$_ip_disk"
+}
+
+# ------------------------------------------------------------------ repair
+# Types become ChromeOS kernel. The boot flags stay when one of them already starts a slot; else the
+# successful slot (of two, the one with the higher priority, A on a tie) gets priority 2 and the other
+# successful one 1. A slot that never was successful is not called successful: when neither was, A is
+# tried once, and Perch marks itself if it reaches its menu.
+si_repair_flags() { # NODE: sets the boot flags of the two kernel partitions of a Perch that has none usable
+	si_bootable "$1" "$PI_NUM_A" && return 0
+	si_bootable "$1" "$PI_NUM_B" && return 0
+	_rf_a=$(si_field "$1" "$PI_NUM_A" -S); _rf_b=$(si_field "$1" "$PI_NUM_B" -S)
+	_rf_1=$PI_NUM_A; _rf_2=$PI_NUM_B
+	if [ "$_rf_b" = 1 ] && { [ "$_rf_a" != 1 ] ||
+	   [ "$(si_field "$1" "$PI_NUM_B" -P)" -gt "$(si_field "$1" "$PI_NUM_A" -P)" ]; }; then
+		_rf_1=$PI_NUM_B; _rf_2=$PI_NUM_A
+	fi
+	if [ "$_rf_a" != 1 ] && [ "$_rf_b" != 1 ]; then
+		$SI_CGPT add -i "$PI_NUM_A" -P 2 -T 1 -S 0 "$1" >>"$LOG" 2>&1
+		return
+	fi
+	if [ "$(si_field "$1" "$_rf_2" -S)" = 1 ]; then
+		$SI_CGPT add -i "$_rf_2" -P 1 -T 0 -S 1 "$1" >>"$LOG" 2>&1 || return 1
+	fi
+	$SI_CGPT add -i "$_rf_1" -P 2 -T 0 -S 1 "$1" >>"$LOG" 2>&1
+}
+
+repair_perch() { # from this USB stick; erases nothing; returns 0 when the disk can start Perch again
+	si_stop_saves
+	si_is_usb "$OWN_DISK" || { out "The repair runs from the USB stick only."; return 1; }
+	perch_installed || { out "Perch is not installed on an internal disk: nothing to repair."; return 1; }
+	[ -n "$PI_BROKEN" ] || { out "Perch on $PI_DISK needs no repair."; return 1; }
+	_rp_n=$(si_node "$PI_DISK")
+	out ""
+	out "Repair Perch $PI_VERSION on $PI_DISK: $PI_BROKEN."
+	out "Only the type and, if needed, the boot flags of Perch's two kernel partitions change."
+	out "Nothing is erased: your systems and files stay."
+	outn "Type yes to repair: "
+	read_choice ""
+	[ "$CHOICE" = yes ] || { out "Nothing changed."; return 1; }
+	log "selfinstall: repairing $PI_DISK: $PI_BROKEN; before: A $(si_flags "$_rp_n" "$PI_NUM_A"), B $(si_flags "$_rp_n" "$PI_NUM_B")"
+	$SI_CGPT add -i "$PI_NUM_A" -t kernel "$_rp_n" >>"$LOG" 2>&1 &&
+	$SI_CGPT add -i "$PI_NUM_B" -t kernel "$_rp_n" >>"$LOG" 2>&1 && si_repair_flags "$_rp_n" ||
+		{ si_fail "cgpt could not change the partition table" "Check $PI_DISK with cgpt show."; return 1; }
+	sync
+	perch_installed
+	if [ -n "$PI_BROKEN" ]; then
+		si_fail "Perch still cannot be started from the disk: $PI_BROKEN" "Check it with cgpt show."
+		return 1
+	fi
+	log "selfinstall: repaired $PI_DISK: A $(si_flags "$_rp_n" "$PI_NUM_A"), B $(si_flags "$_rp_n" "$PI_NUM_B")"
+	out ""
+	out "Perch on $PI_DISK is repaired."
+	out "Remove the USB stick, then press Enter to restart."
+	save_log 2>/dev/null
+	read_choice ""
+	si_reboot
+	return 0
 }
 
 # ------------------------------------------------------------------ the try-once update

@@ -282,6 +282,23 @@ class GuiRenderTest(unittest.TestCase):
         self.assertNotEqual(main, sub)
         self.assertGreater(len({sub[i:i + 3] for i in range(0, len(sub), 3 * 97)}), 200)
 
+    def test_versions_are_drawn_in_the_title(self):
+        def top(px):  # the header band: the list is centred below it
+            return px[:1366 * 110 * 3]
+        with open(self.model) as f:
+            model = f.read()
+        seen = []
+        for name, record in (("none", ""), ("own", "V\t0.1.4\t\n"), ("both", "V\t0.1.4\t0.1.2\n")):
+            path = os.path.join(self.tmp, name + ".model")
+            with open(path, "w") as f:
+                f.write(record + model)
+            out = os.path.join(self.tmp, name + "-title.ppm")
+            subprocess.run([BIN, "--assets", self.assets, "--render", out, "--size", "1366x768", path],
+                           check=True, capture_output=True, timeout=120)
+            with open(out, "rb") as f:
+                seen.append(top(f.read().split(b"\n", 3)[3]))
+        self.assertEqual(len(set(seen)), 3, "the version and the installed version each change the header")
+
     def test_mode_without_tty_fails_cleanly(self):
         if os.access("/dev/tty1", os.R_OK | os.W_OK):
             self.skipTest("this account can open /dev/tty1")

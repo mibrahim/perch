@@ -33,6 +33,7 @@ static char status[MAXSTATUS][160];
 static int nstatus;
 static char def_key[24], def_name[160];
 static int have_def;
+static char ver_str[32], inst_str[32];   /* the V record: this Perch, and the one installed on the Chromebook */
 
 static long opt_timeout = -1;
 static char opt_default[24];
@@ -140,6 +141,10 @@ static void parse_line(char *line) {
 		set_text(def_key, sizeof def_key, f[1]);
 		set_text(def_name, sizeof def_name, f[2]);
 		have_def = 1;
+		break;
+	case 'V':
+		set_text(ver_str, sizeof ver_str, f[1]);
+		set_text(inst_str, sizeof inst_str, f[2]);
 		break;
 	case 'S':
 		if (nstatus < MAXSTATUS) set_text(status[nstatus++], sizeof status[0], f[1]);
@@ -527,6 +532,16 @@ static void activate_focused(void) {
 	lv_obj_send_event(row_obj[ri], LV_EVENT_CLICKED, NULL);
 }
 
+/* a box as large as its children, without any look of its own */
+static lv_obj_t *flex_box(lv_obj_t *parent, lv_flex_flow_t flow, lv_flex_align_t cross) {
+	lv_obj_t *o = lv_obj_create(parent);
+	lv_obj_remove_style_all(o);
+	lv_obj_set_size(o, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(o, flow);
+	lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, cross, cross);
+	return o;
+}
+
 static void build_ui(void) {
 	lv_obj_t *scr = lv_screen_active();
 	lv_obj_set_style_bg_color(scr, lv_color_hex(COL_BG), 0);
@@ -570,10 +585,30 @@ static void build_ui(void) {
 		logo_dsc.data_size = logo_w * logo_h * 4; logo_dsc.data = (const uint8_t *)logo_pixels;
 		lv_image_set_src(img, &logo_dsc);
 	}
-	lv_obj_t *name = lv_label_create(head);
+	/* "Perch 0.1.4" on one baseline; below it, from a stick, the version found on the Chromebook */
+	lv_obj_t *title = flex_box(head, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_START);
+	lv_obj_t *line = flex_box(title, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_END);
+	lv_obj_set_style_pad_column(line, 10, 0);
+	lv_obj_t *name = lv_label_create(line);
 	lv_label_set_text(name, "Perch");
 	lv_obj_set_style_text_font(name, &lv_font_montserrat_32, 0);
 	lv_obj_set_style_text_color(name, lv_color_hex(COL_TEXT), 0);
+	if (ver_str[0]) {
+		lv_obj_t *v = lv_label_create(line);
+		lv_label_set_text(v, ver_str);
+		lv_obj_set_style_text_font(v, &lv_font_montserrat_18, 0);
+		lv_obj_set_style_text_color(v, lv_color_hex(COL_DIM), 0);
+		/* bottoms are aligned: lift the small text by the difference of the descents */
+		lv_obj_set_style_translate_y(v, -(int32_t)(lv_font_montserrat_32.base_line - lv_font_montserrat_18.base_line), 0);
+	}
+	if (inst_str[0]) {
+		char b[64];
+		snprintf(b, sizeof b, "On this Chromebook: %s", inst_str);
+		lv_obj_t *on = lv_label_create(title);
+		lv_label_set_text(on, b);
+		lv_obj_set_style_text_font(on, &lv_font_montserrat_18, 0);
+		lv_obj_set_style_text_color(on, lv_color_hex(COL_DIM), 0);
+	}
 
 	/* status lines */
 	for (int i = 0; i < nstatus; i++) {

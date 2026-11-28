@@ -78,14 +78,18 @@ class InstallerOverlayTest(unittest.TestCase):
 
     LINE = '\tdevices="$(list-devices usb-partition; list-devices disk)"\n'
 
-    def test_archive_holds_the_hook_the_helper_and_the_preseed(self):
-        data = gzip.decompress(build.di_overlay())
-        self.assertTrue(data.startswith(b"070701"))
-        for name in (b"usr/lib/debian-installer-startup.d/S34perch-media\0", b"usr/bin/perch-media\0",
-                     b"usr/lib/partman/update.d/20perch-cros\0", b"TRAILER!!!\0"):
-            self.assertIn(name, data)
-        # a preseed file makes the installer use one console only (on a Chromebook the serial port)
-        self.assertNotIn(b"preseed.cfg", data)
+    def test_archives(self):
+        keep = gzip.decompress(build.di_overlay("di-keep.gz"))
+        media = gzip.decompress(build.di_overlay("di-media.gz"))
+        for data in (keep, media):
+            self.assertTrue(data.startswith(b"070701"))
+            self.assertIn(b"TRAILER!!!\0", data)
+            # a preseed file makes the installer use one console only (on a Chromebook the serial port)
+            self.assertNotIn(b"preseed.cfg", data)
+        self.assertIn(b"usr/lib/partman/update.d/20perch-cros\0", keep)
+        self.assertNotIn(b"perch-media", keep)  # a stick's installer finds its media as it always does
+        for name in (b"usr/lib/debian-installer-startup.d/S34perch-media\0", b"usr/bin/perch-media\0"):
+            self.assertIn(name, media)
 
     def test_partitioner_keeps_chromeos_kernel_partitions(self):
         hook = os.path.join(build.REPO, "initramfs", "debian-installer", "partman-cros-keep")

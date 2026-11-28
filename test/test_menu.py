@@ -259,6 +259,13 @@ class MenuTest(unittest.TestCase):
         self.assertIn("  n) Reinstall Perch (erases the internal disk)", more)
         self.assertNotIn("  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", more)
 
+    def test_repair_is_offered_on_the_main_page(self):
+        body = 'install_offer() { echo repair sda; }\noffer_set\nmenu\necho @@\nmenu_model\necho @@\n'
+        main, model = self.views(self.ash(body, scan=True))
+        self.assertIn("  n) Repair Perch on this Chromebook", main)
+        self.assertTrue(any(x.startswith("I\t0\tn\tRepair Perch on this Chromebook\t") and "Erases nothing" in x
+                            for x in model), model[:3])
+
     def test_countdown_line_above_the_prompt(self):
         body = "countdown_start\nmenu\n"
         self.assertEqual(self.ash(body, scan=True).split("\n")[-4:],
@@ -332,13 +339,26 @@ class MenuTest(unittest.TestCase):
         self.assertEqual(self.ash(body).splitlines(),
                          ["menu [ ttyS0]", "stop [ ttyS0 tty1]", "after [ ttyS0 tty1]"])
 
-    def test_letter_p_starts_an_installer_unchanged(self):
-        body = ('add_installer_overlay() { echo added; }; log() { :; }\n'
-                'GPTNAME=DEBIAN-ISO; for f in "" v p vp; do echo "[$f] $(installer_additions "$f")"; done\n'
-                'GPTNAME=ROOT; echo "[other] $(installer_additions "")"\n')
+    def test_perch_additions_go_to_debian_installers_only(self):
+        iso = "/mnt/sdb/install.a64/vmlinuz"
+        body = ('add_installer_overlay() { echo "$*"; }; log() { :; }\n'
+                'for case in "DEBIAN-ISO ISO" "- ISO" "ROOT /mnt/sdc/casper/vmlinuz" "ROOT /mnt/mmcblk0p3/vmlinuz"; do\n'
+                '  GPTNAME=${case% *}; KERNEL=${case#* }; echo "[$GPTNAME] $(installer_additions "")"\n'
+                'done\n'
+                'GPTNAME=-; KERNEL=ISO; for f in v p vp; do echo "$f: $(installer_additions $f)"; done\n').replace("ISO\"", iso + "\"").replace("=ISO;", "=" + iso + ";")
         self.assertEqual(self.ash(body).splitlines(), [
-            "[] added", "[v] added", "[p] installer: unchanged, without Perch's media search",
-            "[vp] installer: unchanged, without Perch's media search", "[other] "])
+            "[DEBIAN-ISO] di-keep.gz di-media.gz",  # the built-in installer: it must also find its media
+            "[-] di-keep.gz",                       # a Debian ISO on a stick of the user's
+            "[ROOT] ", "[ROOT] ",                   # another distro's installer, an installed system
+            "v: di-keep.gz", "p: installer: unchanged, without Perch's additions",
+            "vp: installer: unchanged, without Perch's additions"])
+
+    def test_additions_are_appended_after_the_installer_initramfs(self):
+        for name, text in (("initrd", "INITRD"), ("di-keep.gz", "KEEP"), ("di-media.gz", "MEDIA")):
+            self.write(os.path.join(self.tmp, name), text)
+        body = ('log() { :; }; PERCH_BUNDLE="$T"; INITRD="$T/initrd"; add_installer_overlay di-keep.gz di-media.gz\n'
+                'echo "$INITRD" | sed "s|$RUN|RUN|"; cat "$INITRD"\n').replace("$T", self.tmp)
+        self.assertEqual(self.ash(body).splitlines(), ["RUN/installer.initrd", "INITRDKEEPMEDIA"])
 
     # ------------------------------------------------------------ names, groups, hidden entries, model
     def test_names_of_systems_and_installers(self):
@@ -390,6 +410,15 @@ class MenuTest(unittest.TestCase):
         lines = [x.split("\t") for x in out if x.startswith("I\t9\t")]
         self.assertTrue(lines and all(x[2] == "-" and x[5] == "0" for x in lines), lines)
         self.assertTrue(any("entries not in the menu" in x[3] for x in lines), lines)
+
+    def test_title_record_of_the_model(self):
+        stick = ('si_is_usb() { return 0; }; perch_installed() { PI_VERSION=0.1.2; }; OWN_DISK=sda\n')
+        self.assertEqual(self.ash(stick + "menu_model\n", scan=True).splitlines()[0], "V\t0.1.0\t0.1.2")
+        self.assertEqual(self.ash(stick + "PERCH_BUNDLE_VERSION=0.1.9; title_record\n"), "V\t0.1.9\t0.1.2\n")
+        internal = 'si_is_usb() { return 1; }; perch_installed() { PI_VERSION=0.1.2; }; OWN_DISK=mmcblk0\n'
+        self.assertEqual(self.ash(internal + "title_record\n"), "V\t0.1.0\t\n")
+        none = 'si_is_usb() { return 0; }; OWN_DISK=sda\n'
+        self.assertEqual(self.ash(none + "title_record\n"), "V\t0.1.0\t\n")
 
     def test_model_names_keep_to_the_menu_font(self):
         text = ('I\t0\t1\tUbuntu 26.04 \u2013 \u201cResolute\u201d\u2019s \u2192 more\u2026\t-\t0\n'

@@ -163,15 +163,23 @@ def check_host_tools(kernel_compression):
                          (", ".join(t for t, _p in missing), " ".join(pk)))
 
 
-def di_overlay():
-    """What Perch appends to the initramfs of the Debian installer that it starts from a DEBIAN-ISO
-    partition (initramfs/debian-installer/): a gzipped cpio archive."""
+# what Perch appends to a Debian installer's initramfs (initramfs/debian-installer/), per archive:
+DI_OVERLAYS = {
+    # for every Debian installer: guided partitioning must not unmark ChromeOS kernel partitions
+    "di-keep.gz": (("partman-cros-keep", "usr/lib/partman/update.d/20perch-cros", 0o755),),
+    # only for an installer whose media is a DEBIAN-ISO partition: its media search looks there too
+    "di-media.gz": (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
+                    ("perch-media", "usr/bin/perch-media", 0o755)),
+}
+
+
+def di_overlay(name):
+    """The gzipped cpio archive DI_OVERLAYS names. Never a preseed file: with one in its initramfs the
+    installer runs on one console only, on a Chromebook the serial port."""
     src = os.path.join(REPO, "initramfs", "debian-installer")
     ov = cpio.Initramfs(mtime=int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0"))
-    for name, dst, mode in (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
-                            ("perch-media", "usr/bin/perch-media", 0o755),
-                            ("partman-cros-keep", "usr/lib/partman/update.d/20perch-cros", 0o755)):
-        with open(os.path.join(src, name), "rb") as f:
+    for source, dst, mode in DI_OVERLAYS[name]:
+        with open(os.path.join(src, source), "rb") as f:
             ov.file(dst, f.read(), mode)
     return gzip.compress(ov.to_cpio(), 9, mtime=0)
 
@@ -193,7 +201,7 @@ def make_perch_partition(work, version, trees, kexec, epoch, log=log):
     gui_bin = gui.build(os.path.join(REPO, "build", "gui", "perch-gui"), log=log)
     tree["bin/perch-gui"] = gui_bin
     tree.update(trees)
-    tree["di-overlay.gz"] = di_overlay()
+    tree.update({name: di_overlay(name) for name in DI_OVERLAYS})
     gdir = os.path.join(work, "graphics")
     os.makedirs(gdir, exist_ok=True)
     wall = os.path.join(gdir, "wall.rgb")
@@ -391,7 +399,8 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
             dmap.append("%s %s" % (comp[0], os.path.basename(d)))
     ir.file("etc/perch/dtb-map", ("\n".join(dmap) + "\n").encode())
     ir.file("etc/perch/empty.cpio", cpio.Initramfs().to_cpio())
-    ir.file("etc/perch/di-overlay.gz", di_overlay())
+    for name in DI_OVERLAYS:
+        ir.file("etc/perch/" + name, di_overlay(name))
 
     for m in order:
         ir.file("lib/modules/%s/%s.ko" % (kver, m), mi.decompressed(m))

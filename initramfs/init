@@ -976,25 +976,36 @@ wifi_status() { # DTB
 	case $(fdtget -t s "$1" /soc/mmc@11240000 status 2>/dev/null) in disabled) echo disabled;; *) echo okay;; esac
 }
 
-# The Debian installer from a DEBIAN-ISO partition does not find that partition by itself when it is on
-# an internal disk: Perch's few files are appended to its initramfs (the kernel unpacks both).
-add_installer_overlay() { # changes INITRD
-	_ov=${PERCH_BUNDLE:-/etc/perch}/di-overlay.gz
-	[ -f "$_ov" ] || _ov=/etc/perch/di-overlay.gz
-	[ -n "$INITRD" ] && [ -f "$INITRD" ] && [ -f "$_ov" ] || return 0
-	if cat "$INITRD" "$_ov" > $RUN/installer.initrd 2>>"$LOG"; then
+# Perch appends small archives to a Debian installer's initramfs (the kernel unpacks them all):
+# di-keep.gz keeps ChromeOS kernel partitions marked through guided partitioning; di-media.gz makes an
+# installer whose media is a DEBIAN-ISO partition find it, also on an internal disk.
+add_installer_overlay() { # NAME...: the archives, from the bundle or else the initramfs; changes INITRD
+	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 0
+	_ov_files=""; _ov_names=""
+	for _ov_n in "$@"; do
+		_ov=${PERCH_BUNDLE:-/etc/perch}/$_ov_n
+		[ -f "$_ov" ] || _ov=/etc/perch/$_ov_n
+		if [ -f "$_ov" ]; then _ov_files="$_ov_files $_ov"; _ov_names="$_ov_names $_ov_n"
+		else log "installer: $_ov_n is missing"; fi
+	done
+	[ -n "$_ov_files" ] || return 0
+	if cat "$INITRD" $_ov_files > $RUN/installer.initrd 2>>"$LOG"; then
 		INITRD=$RUN/installer.initrd
-		log "installer: Perch's media search added to the initramfs"
+		log "installer: added to the initramfs:$_ov_names"
 	else
-		log "installer: could not add Perch's media search to the initramfs"
+		log "installer: could not add to the initramfs:$_ov_names"
 	fi
 }
 
-installer_additions() { # FLAGS: for an installer in a DEBIAN-ISO partition; letter p leaves it as it is
-	[ "$GPTNAME" = DEBIAN-ISO ] || return 0
+# A Debian installer (its files under install.a64, wherever they were found, or the built-in one) gets
+# Perch's additions; letter p leaves it as it is.
+installer_additions() { # FLAGS
+	_ia_media=""
+	[ "$GPTNAME" = DEBIAN-ISO ] && _ia_media=di-media.gz
+	case "$KERNEL" in */install.a64/*) ;; *) [ -n "$_ia_media" ] || return 0;; esac
 	case "$1" in
-		*p*) log "installer: left unchanged (letter p)"; out "installer: unchanged, without Perch's media search";;
-		*) add_installer_overlay;;
+		*p*) log "installer: left unchanged (letter p)"; out "installer: unchanged, without Perch's additions";;
+		*) add_installer_overlay di-keep.gz $_ia_media;;
 	esac
 }
 
@@ -1127,13 +1138,15 @@ rescue_shell() {
 }
 
 # ------------------------------------------------------------------ main
-# n: install_perch (install, reinstall) or update_perch (update), from selfinstall.sh; only when offered (OFFER_KIND)
+# n: install_perch (install, reinstall), update_perch or repair_perch, from selfinstall.sh; only when offered
 install_choice() {
 	[ -n "$OFFER_KIND" ] || { out "Unknown choice '$CHOICE'."; return; }
-	if [ "$OFFER_KIND" = update ]; then
-		if have_fn update_perch; then update_perch; else out "Unknown choice '$CHOICE'."; fi
-	elif have_fn install_perch; then install_perch
-	else out "Unknown choice '$CHOICE'."; fi
+	case $OFFER_KIND in
+		update) _ic=update_perch;;
+		repair) _ic=repair_perch;;
+		*) _ic=install_perch;;
+	esac
+	if have_fn $_ic; then $_ic; else out "Unknown choice '$CHOICE'."; fi
 }
 
 have_gui() { # the graphical menu may be used for this choice
@@ -1175,8 +1188,8 @@ start_bundle() {
 	fi
 	log "starting stage 2 from bundle $PF_CURRENT"
 	PERCH_STAGE=2; PERCH_BUNDLE=$PF_BUNDLE; PERCH_LIB=$PF_BUNDLE/lib; PERCH_TREES=$PF_BUNDLE/trees
-	PERCH_BOOTNO=$BOOTNO; PATH=$PF_BUNDLE/sbin:$PF_BUNDLE/bin:$PATH
-	export PERCH_STAGE PERCH_BUNDLE PERCH_LIB PERCH_TREES PERCH_BOOTNO PATH
+	PERCH_BOOTNO=$BOOTNO; PATH=$PF_BUNDLE/sbin:$PF_BUNDLE/bin:$PATH; PERCH_BUNDLE_VERSION=$PF_VERSION
+	export PERCH_STAGE PERCH_BUNDLE PERCH_LIB PERCH_TREES PERCH_BOOTNO PERCH_BUNDLE_VERSION PATH
 	exec ash "$PF_BUNDLE/perch.sh"
 	PERCH_FALLBACK="stage 2 did not start"; log "Perch bundle not used: stage 2 did not start"
 	return 0
