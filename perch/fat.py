@@ -1,13 +1,16 @@
 # Copyright 2026 The Perch Authors
 # SPDX-License-Identifier: Apache-2.0
-"""A small FAT32 writer and reader in pure Python: no mtools, no root, no mkfs.
+"""A small FAT32 and FAT16 writer and reader in pure Python: no mtools, no root, no mkfs.
 
 make_fat32(path, size_bytes, label, files) writes a volume. files maps "dir/sub/name" to a source
 file path or to bytes; a value of None makes an empty directory. Parent directories are created as
 needed. Names that are not plain upper-case 8.3 get VFAT long file name entries (with the checksum
 of their unique 8.3 alias). The volume has an FSInfo sector, a backup boot sector and two FATs.
 
-read_fat32(path) reads such a volume back as {"dir/sub/name": bytes, "empty/dir": None}.
+make_fat16 writes the same for volumes too small for FAT32 (under about 33 MiB: the "lite" image's
+PERCH partition). make_volume picks the right one.
+
+read_fat32(path) reads either kind back as {"dir/sub/name": bytes, "empty/dir": None}.
 
 The output is deterministic: the volume id is an argument and every timestamp is mtime (seconds
 since the epoch, clamped to 1980 as FAT cannot store earlier dates; default 1980-01-01).
@@ -23,7 +26,10 @@ NUM_FATS = 2
 FSINFO_SECTOR = 1
 BACKUP_BOOT_SECTOR = 6
 EOC = 0x0FFFFFFF
-MIN_FAT32_CLUSTERS = 65525
+MIN_FAT32_CLUSTERS = 65525      # fewer clusters make a volume FAT16 by definition
+MIN_FAT16_CLUSTERS = 4085       # and fewer than this, FAT12
+FAT16_ROOT_ENTRIES = 512
+FAT16_EOC = 0xFFFF
 
 ATTR_RO = 0x01
 ATTR_VOLID = 0x08
@@ -246,26 +252,16 @@ def _pick_spc(total_sectors):
     return spc
 
 
-def make_fat32(path, size_bytes, label, files, volume_id=0x50455243, mtime=0, sectors_per_cluster=None):
-    """Write a FAT32 volume of size_bytes (rounded down to 512) to path. See the module docstring."""
+def _label11(label):
     label = label.upper()
     if not label or len(label) > 11 or any(c not in SHORT_OK and c != " " for c in label):
         raise ValueError("bad volume label %r (1 to 11 characters of A-Z, 0-9, _ and the 8.3 punctuation)" % label)
-    label11 = label.ljust(11).encode("ascii")
-    total = size_bytes // SECTOR
-    spc = sectors_per_cluster or _pick_spc(total)
-    fatsz, nclus = _geometry(total, spc)
-    if nclus < MIN_FAT32_CLUSTERS:
-        raise ValueError("%d bytes is too small for FAT32 (needs %d clusters, has %d)" %
-                         (size_bytes, MIN_FAT32_CLUSTERS, nclus))
-    csize = spc * SECTOR
-    data_start = RESERVED_SECTORS + NUM_FATS * fatsz
+    return label.ljust(11).encode("ascii")
 
-    root = _build_tree(files)
-    _assign_short_names(root)
-    tm, dt = _dos_time(mtime)
 
-    # allocation: root directory at cluster 2, then directories, then files, each contiguous
+def _allocate(root, csize, nclus, root_in_clusters):
+    """Gives every directory and file its clusters, from cluster 2: directories first (the root too when it
+    lives in clusters, as in FAT32), then files, each contiguous. Returns (dirs, files, clusters used)."""
     nxt = [2]
 
     def take(n):
@@ -277,8 +273,10 @@ def make_fat32(path, size_bytes, label, files, volume_id=0x50455243, mtime=0, se
     stack = [(root, True)]
     while stack:
         node, is_root = stack.pop(0)
-        n_ent = _entry_count(node, is_root)
-        node.clusters = take(max(1, (n_ent * DIR_ENTRY + csize - 1) // csize))
+        if is_root and not root_in_clusters:
+            node.clusters = []
+        else:
+            node.clusters = take(max(1, (_entry_count(node, is_root) * DIR_ENTRY + csize - 1) // csize))
         dirs.append((node, is_root))
         stack.extend((k, False) for k in node.sorted_children() if k.is_dir)
     files_nodes = []
@@ -298,6 +296,32 @@ def make_fat32(path, size_bytes, label, files, volume_id=0x50455243, mtime=0, se
     if used > nclus:
         raise ValueError("the files need %d MiB, the volume holds %d MiB" %
                          (-(-used * csize // (1 << 20)), nclus * csize >> 20))
+    return dirs, files_nodes, used
+
+
+def make_volume(path, size_bytes, label, files, **kw):
+    """FAT32, or FAT16 when size_bytes is too small for FAT32."""
+    total = size_bytes // SECTOR
+    big = _geometry(total, _pick_spc(total))[1] >= MIN_FAT32_CLUSTERS
+    return (make_fat32 if big else make_fat16)(path, size_bytes, label, files, **kw)
+
+
+def make_fat32(path, size_bytes, label, files, volume_id=0x50455243, mtime=0, sectors_per_cluster=None):
+    """Write a FAT32 volume of size_bytes (rounded down to 512) to path. See the module docstring."""
+    label11 = _label11(label)
+    total = size_bytes // SECTOR
+    spc = sectors_per_cluster or _pick_spc(total)
+    fatsz, nclus = _geometry(total, spc)
+    if nclus < MIN_FAT32_CLUSTERS:
+        raise ValueError("%d bytes is too small for FAT32 (needs %d clusters, has %d)" %
+                         (size_bytes, MIN_FAT32_CLUSTERS, nclus))
+    csize = spc * SECTOR
+    data_start = RESERVED_SECTORS + NUM_FATS * fatsz
+
+    root = _build_tree(files)
+    _assign_short_names(root)
+    tm, dt = _dos_time(mtime)
+    dirs, files_nodes, used = _allocate(root, csize, nclus, True)
 
     fat = bytearray(fatsz * SECTOR)
     struct.pack_into("<I", fat, 0, 0x0FFFFFF8)
@@ -355,6 +379,79 @@ def make_fat32(path, size_bytes, label, files, volume_id=0x50455243, mtime=0, se
     return path
 
 
+def make_fat16(path, size_bytes, label, files, volume_id=0x50455243, mtime=0):
+    """Write a FAT16 volume of size_bytes (rounded down to 512) to path: one reserved sector, two FATs,
+    a root directory of fixed size, then the clusters."""
+    label11 = _label11(label)
+    total = size_bytes // SECTOR
+    root_sectors = FAT16_ROOT_ENTRIES * DIR_ENTRY // SECTOR
+    spc = 1
+    while True:
+        fatsz = 1
+        while True:
+            nclus = (total - 1 - NUM_FATS * fatsz - root_sectors) // spc
+            need = ((nclus + 2) * 2 + SECTOR - 1) // SECTOR
+            if need <= fatsz:
+                break
+            fatsz = need
+        if nclus < MIN_FAT32_CLUSTERS or spc >= 64:
+            break
+        spc *= 2
+    if not MIN_FAT16_CLUSTERS <= nclus < MIN_FAT32_CLUSTERS:
+        raise ValueError("%d bytes does not make a FAT16 volume (%d clusters)" % (size_bytes, nclus))
+    csize = spc * SECTOR
+    root_start = 1 + NUM_FATS * fatsz
+    data_start = root_start + root_sectors
+
+    root = _build_tree(files)
+    _assign_short_names(root)
+    tm, dt = _dos_time(mtime)
+    if _entry_count(root, True) > FAT16_ROOT_ENTRIES:
+        raise ValueError("too many files in the root directory")
+    dirs, files_nodes, _used = _allocate(root, csize, nclus, False)
+
+    fat = bytearray(fatsz * SECTOR)
+    struct.pack_into("<HH", fat, 0, 0xFFF8, FAT16_EOC)
+    for node in [k for (k, _r) in dirs] + files_nodes:
+        cl = node.clusters
+        for i, c in enumerate(cl):
+            struct.pack_into("<H", fat, c * 2, cl[i + 1] if i + 1 < len(cl) else FAT16_EOC)
+
+    boot = bytearray(SECTOR)
+    boot[0:3] = b"\xEB\x3C\x90"
+    boot[3:11] = b"MSDOS5.0"
+    struct.pack_into("<HBHBHHBHHHII", boot, 11, SECTOR, spc, 1, NUM_FATS, FAT16_ROOT_ENTRIES,
+                     total if total < 0x10000 else 0, 0xF8, fatsz, 63, 255, 0,
+                     total if total >= 0x10000 else 0)
+    boot[36] = 0x80
+    boot[38] = 0x29
+    struct.pack_into("<I", boot, 39, volume_id & 0xFFFFFFFF)
+    boot[43:54] = label11
+    boot[54:62] = b"FAT16   "
+    boot[510:512] = b"\x55\xAA"
+
+    with open(path, "wb") as f:
+        f.truncate(total * SECTOR)
+        f.write(boot)
+        for i in range(NUM_FATS):
+            f.seek((1 + i * fatsz) * SECTOR)
+            f.write(fat)
+        for node, is_root in dirs:
+            blob = b"".join(_entries_of(node, is_root, label11, tm, dt))
+            if is_root:
+                f.seek(root_start * SECTOR)
+            else:
+                blob += b"\0" * (len(node.clusters) * csize - len(blob))
+                f.seek((data_start + (node.clusters[0] - 2) * spc) * SECTOR)
+            f.write(blob)
+        for node in files_nodes:
+            if not node.clusters:
+                continue
+            f.seek((data_start + (node.clusters[0] - 2) * spc) * SECTOR)
+            _copy_into(f, node.src, node.size)
+    return path
+
+
 def next_free(fat, nclus):
     for c in range(2, nclus + 2):
         if struct.unpack_from("<I", fat, c * 4)[0] & 0x0FFFFFFF == 0:
@@ -389,23 +486,27 @@ def read_fat32(path):
         spc = boot[13]
         rsv = struct.unpack_from("<H", boot, 14)[0]
         nfats = boot[16]
-        fatsz = struct.unpack_from("<I", boot, 36)[0]
-        root_clus = struct.unpack_from("<I", boot, 44)[0]
+        small = boot[54:62] == b"FAT16   "
+        fatsz = struct.unpack_from("<H", boot, 22)[0] if small else struct.unpack_from("<I", boot, 36)[0]
+        root_clus = 0 if small else struct.unpack_from("<I", boot, 44)[0]
+        root_bytes = struct.unpack_from("<H", boot, 17)[0] * DIR_ENTRY
         if bps != SECTOR or spc == 0 or fatsz == 0 or nfats == 0:
-            raise ValueError("%s is not a FAT32 volume" % path)
-        data_start = (rsv + nfats * fatsz) * SECTOR
+            raise ValueError("%s is not a FAT32 or FAT16 volume" % path)
+        root_at = (rsv + nfats * fatsz) * SECTOR
+        data_start = root_at + (root_bytes if small else 0)
         csize = spc * SECTOR
         f.seek(rsv * SECTOR)
         fat = f.read(fatsz * SECTOR)
+        width, last = (2, 0xFFF0) if small else (4, 0x0FFFFFF0)
 
         def entry(c):
-            return struct.unpack_from("<I", fat, c * 4)[0] & 0x0FFFFFFF
+            return struct.unpack_from("<H" if small else "<I", fat, c * width)[0] & 0x0FFFFFFF
 
         def chain(c):
             out = []
-            while 2 <= c < 0x0FFFFFF0:
+            while 2 <= c < last:
                 out.append(c)
-                if len(out) > len(fat) // 4:
+                if len(out) > len(fat) // width:
                     raise ValueError("cluster chain loops in %s" % path)
                 c = entry(c)
             return out
@@ -420,7 +521,11 @@ def read_fat32(path):
         result = {}
 
         def walk(first, prefix):
-            data = read_clusters(chain(first))
+            if small and not first:     # the root directory of FAT16 is not in clusters
+                f.seek(root_at)
+                data = f.read(root_bytes)
+            else:
+                data = read_clusters(chain(first))
             lfn, lfn_sum = {}, None
             for off in range(0, len(data), DIR_ENTRY):
                 e = data[off:off + DIR_ENTRY]

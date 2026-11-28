@@ -1,9 +1,11 @@
 #!/bin/sh
 # Copyright 2026 The Perch Authors
 # SPDX-License-Identifier: Apache-2.0
-# prints the device of every partition whose GPT name is DEBIAN-ISO
-for u in /sys/class/block/*/uevent; do
+# prints the device of every partition whose GPT name is DEBIAN-ISO and that is not on USB (the installer
+# finds a stick's by itself, and must not take another drive's media for the one it was started from)
+for u in ${PERCH_SYSBLOCK:-/sys/class/block}/*/uevent; do
 	grep -qx 'PARTNAME=DEBIAN-ISO' "$u" 2>/dev/null || continue
 	d=${u%/uevent}
+	case $(readlink -f "$d") in */usb*) continue;; esac
 	echo "/dev/${d##*/}"
 done

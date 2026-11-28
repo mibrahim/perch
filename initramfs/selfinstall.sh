@@ -23,6 +23,8 @@
 : "${SI_DEV:=/dev}"                # device files
 : "${SI_MOUNTS:=/proc/mounts}"     # mount table
 : "${SI_CGPT:=cgpt}"               # GPT tool
+: "${SI_K_MIN:=131072}"            # internal kernel partitions: at least 64 MiB (sectors)
+: "${SI_P_MIN:=262144}"            # internal PERCH: at least 128 MiB
 SI_ALIGN=2048                      # 1 MiB in 512-byte sectors
 SI_SPARE=2097152                   # 1 GiB spare on top of the layout
 SI_NUM_PERCH=3                     # PERCH partition number on an internal disk
@@ -230,10 +232,14 @@ si_plan() { # sets SI_PLAN_OK, SI_PLAN_ERR and the source partitions and target 
 	for _sp_v in "$SI_K_SIZE" "$SI_P_SIZE" "$SI_SRC_K_START" "$SI_SRC_P_START"; do
 		case $_sp_v in ''|*[!0-9]*|0) SI_PLAN_ERR="a partition of $OWN_DISK has no size"; return 1;; esac
 	done
+	# on the internal disk the partitions have at least the usual sizes, also when this stick's are smaller
+	# (the lite image): a later update must find a kernel slot large enough for any Perch
+	SI_KT_SIZE=$SI_K_SIZE; [ "$SI_KT_SIZE" -ge "$SI_K_MIN" ] || SI_KT_SIZE=$SI_K_MIN
+	SI_PT_SIZE=$SI_P_SIZE; [ "$SI_PT_SIZE" -ge "$SI_P_MIN" ] || SI_PT_SIZE=$SI_P_MIN
 	SI_A_START=$SI_ALIGN
-	SI_B_START=$(si_up $((SI_A_START + SI_K_SIZE)))
-	SI_P_START=$(si_up $((SI_B_START + SI_K_SIZE)))
-	_sp_end=$((SI_P_START + SI_P_SIZE))
+	SI_B_START=$(si_up $((SI_A_START + SI_KT_SIZE)))
+	SI_P_START=$(si_up $((SI_B_START + SI_KT_SIZE)))
+	_sp_end=$((SI_P_START + SI_PT_SIZE))
 	SI_I_START=""
 	if [ -n "$SI_I_SIZE" ]; then
 		case $SI_I_SIZE in ''|*[!0-9]*|0) SI_PLAN_ERR="the ISO partition of $OWN_DISK has no size"; return 1;; esac
@@ -426,9 +432,9 @@ si_show() { # DISK: what will be erased and what Perch will be
 	done
 	[ -n "$_sh_any" ] || out "  (no partition table)"
 	out "Perch will be written as (copied from $OWN_DISK, the disk Perch runs from):"
-	out "  1  PERCH-KERN-A  ChromeOS kernel  $(si_mib "$SI_K_SIZE") MiB  copy of Perch's kernel"
-	out "  2  PERCH-KERN-B  ChromeOS kernel  $(si_mib "$SI_K_SIZE") MiB  empty"
-	out "  3  PERCH  basic data  $(si_mib "$SI_P_SIZE") MiB  copy of Perch's data"
+	out "  1  PERCH-KERN-A  ChromeOS kernel  $(si_mib "$SI_KT_SIZE") MiB  copy of Perch's kernel"
+	out "  2  PERCH-KERN-B  ChromeOS kernel  $(si_mib "$SI_KT_SIZE") MiB  a second copy, the spare"
+	out "  3  PERCH  basic data  $(si_mib "$SI_PT_SIZE") MiB  copy of Perch's data"
 	if [ -n "$SI_I_SIZE" ]; then out "  4  $SI_I_NAME  basic data  $(si_mib "$SI_I_SIZE") MiB  copy of the ISO"; fi
 	out "  the rest of the disk stays free"
 	out ""
@@ -488,9 +494,9 @@ si_write() { # DISK: erase DISK, write the layout, copy, verify, prepare PERCH, 
 	si_wipe "$_w_n" "$_w_size" || { si_fail "erasing the start or the end of $_w_d failed" "$_w_bad"; return 1; }
 	$SI_CGPT create "$_w_n" >>"$LOG" 2>&1 && $SI_CGPT boot -p "$_w_n" >>"$LOG" 2>&1 ||
 		{ si_fail "cgpt could not write the partition table" "$_w_bad"; return 1; }
-	si_add "$_w_n" 1 "$SI_TYPE_KERNEL" "$SI_A_START" "$SI_K_SIZE" PERCH-KERN-A &&
-	si_add "$_w_n" 2 "$SI_TYPE_KERNEL" "$SI_B_START" "$SI_K_SIZE" PERCH-KERN-B &&
-	si_add "$_w_n" 3 "$SI_TYPE_DATA" "$SI_P_START" "$SI_P_SIZE" PERCH || { si_fail "cgpt could not add the partitions" "$_w_bad"; return 1; }
+	si_add "$_w_n" 1 "$SI_TYPE_KERNEL" "$SI_A_START" "$SI_KT_SIZE" PERCH-KERN-A &&
+	si_add "$_w_n" 2 "$SI_TYPE_KERNEL" "$SI_B_START" "$SI_KT_SIZE" PERCH-KERN-B &&
+	si_add "$_w_n" 3 "$SI_TYPE_DATA" "$SI_P_START" "$SI_PT_SIZE" PERCH || { si_fail "cgpt could not add the partitions" "$_w_bad"; return 1; }
 	if [ $_w_np = 4 ]; then
 		si_add "$_w_n" 4 "$SI_TYPE_DATA" "$SI_I_START" "$SI_I_SIZE" "$SI_I_NAME" ||
 			{ si_fail "cgpt could not add $SI_I_NAME" "$_w_bad"; return 1; }
@@ -498,9 +504,9 @@ si_write() { # DISK: erase DISK, write the layout, copy, verify, prepare PERCH, 
 	sync
 	si_reread "$_w_d" || { si_fail "the kernel did not re-read the partition table of $_w_d" "$_w_bad"; return 1; }
 	si_wait_parts "$_w_d" "$_w_np" || { si_fail "the partitions of $_w_d did not appear" "$_w_bad"; return 1; }
-	si_expect "$_w_n" 1 "$SI_TYPE_KERNEL" "$SI_A_START" "$SI_K_SIZE" PERCH-KERN-A &&
-	si_expect "$_w_n" 2 "$SI_TYPE_KERNEL" "$SI_B_START" "$SI_K_SIZE" PERCH-KERN-B &&
-	si_expect "$_w_n" 3 "$SI_TYPE_DATA" "$SI_P_START" "$SI_P_SIZE" PERCH || { si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }
+	si_expect "$_w_n" 1 "$SI_TYPE_KERNEL" "$SI_A_START" "$SI_KT_SIZE" PERCH-KERN-A &&
+	si_expect "$_w_n" 2 "$SI_TYPE_KERNEL" "$SI_B_START" "$SI_KT_SIZE" PERCH-KERN-B &&
+	si_expect "$_w_n" 3 "$SI_TYPE_DATA" "$SI_P_START" "$SI_PT_SIZE" PERCH || { si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }
 	if [ $_w_np = 4 ]; then
 		si_expect "$_w_n" 4 "$SI_TYPE_DATA" "$SI_I_START" "$SI_I_SIZE" "$SI_I_NAME" ||
 			{ si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }

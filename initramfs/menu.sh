@@ -50,6 +50,13 @@ leaf_name() { # TEXT: sets LEAF
 }
 
 # the drive of a partition or disk: internal, sd (an SD card) or usb:DISK (a USB stick), by its sysfs path
+# the disk a partition is on (a whole disk: itself)
+disk_of() { # DEV
+	_dk_dev=$(readlink -f "$SYSBLK/$1" 2>/dev/null)
+	[ -e "$SYSBLK/$1/partition" ] && _dk_dev=$(dirname "$_dk_dev")
+	basename "$_dk_dev"
+}
+
 drive_of() {
 	_dv_dev=$(readlink -f "$SYSBLK/$1" 2>/dev/null)
 	[ -e "$SYSBLK/$1/partition" ] && _dv_dev=$(dirname "$_dv_dev")

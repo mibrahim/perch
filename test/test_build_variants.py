@@ -115,6 +115,22 @@ class InstallerOverlayTest(unittest.TestCase):
                 self.assertEqual(got, want, (pid, name))
             self.assertEqual(subprocess.run(["sh", hook, d, "1", "free-space", "1", "pri/log", "free", "", ""]).returncode, 0)
 
+    def test_media_helper_leaves_usb_drives_to_the_installer(self):
+        helper = os.path.join(build.REPO, "initramfs", "debian-installer", "perch-media")
+        with tempfile.TemporaryDirectory() as d:
+            block = os.path.join(d, "class")
+            os.makedirs(block)
+            for name, parent, label in (("mmcblk0p4", "platform/mmc", "DEBIAN-ISO"), ("sda3", "pci/usb1/1-1", "DEBIAN-ISO"),
+                                        ("mmcblk0p3", "platform/mmc", "PERCH")):
+                real = os.path.join(d, "devices", parent, name)
+                os.makedirs(real)
+                with open(os.path.join(real, "uevent"), "w") as f:
+                    f.write("DEVNAME=%s\nPARTNAME=%s\n" % (name, label))
+                os.symlink(real, os.path.join(block, name))
+            r = subprocess.run(["sh", helper], env=dict(os.environ, PERCH_SYSBLOCK=block), check=True,
+                               capture_output=True, text=True)
+            self.assertEqual(r.stdout.split(), ["/dev/mmcblk0p4"])
+
     def test_hook_adds_the_partition_to_the_media_search_only_when_the_line_is_known(self):
         hook = os.path.join(build.REPO, "initramfs", "debian-installer", "S34perch-media")
         with tempfile.TemporaryDirectory() as d:

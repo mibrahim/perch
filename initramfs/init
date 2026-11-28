@@ -288,9 +288,18 @@ save_raw_log() { # a gzipped tar behind a one-sector header; "perch install --lo
 	dd if="$RUN/logs.raw" of="/dev/$OWN_PART" bs=512 seek="$LOG_START" conv=notrunc,fsync 2>/dev/null
 }
 
+prune_logs() { # keeps the logs of the last 30 starts: PERCH can be as small as 16 MiB
+	for _pr_f in ${STATE_DIR:-/state}/perch/logs/boot-*; do
+		_pr_n=${_pr_f##*/boot-}; _pr_n=${_pr_n%%.*}
+		case $_pr_n in ""|*[!0-9]*) continue;; esac
+		[ "$_pr_n" -gt $((BOOTNO - 30)) ] || rm -f "$_pr_f"
+	done
+}
+
 save_log() { # copy the log, kernel messages and diagnostics to the state partition
 	[ -n "$LOG_START" ] && { save_raw_log; return; }
 	state_open || return
+	prune_logs
 	f=/state/perch/logs/boot-$(printf %04d "$BOOTNO")
 	cp "$LOG" "$f.log"
 	dmesg > "$f.dmesg"
@@ -355,7 +364,9 @@ add_entry() { # TITLE KIND KERNEL INITRD DTB ARGS SRC [MENU: ID of the innermost
 		else _ae_rp=$(root_of "$7" "$6"); _ae_k="sys:$_ae_rp"; fi;;
 	esac
 	_ae_drv=$(drive_of "$_ae_rp")
-	[ "$_ae_k" = "inst:$7" ] && [ "$_ae_g" = DEBIAN-ISO ] && _ae_drv=builtin  # the bundled ISO: never in a drive group
+	# "Built in" is the ISO beside the Perch that is running; another drive's DEBIAN-ISO is listed under it
+	[ "$_ae_k" = "inst:$7" ] && [ "$_ae_g" = DEBIAN-ISO ] && [ "$(disk_of "$_ae_rp")" = "$OWN_DISK" ] &&
+		_ae_drv=builtin
 	_ae_id=""; [ -n "$_ae_k" ] && _ae_id=$(partuuid "$_ae_rp")
 	_ae_num=$(cat "$SYSBLK/$_ae_rp/partition" 2>/dev/null)
 	_ae_short=${1%  \[*}  # the title without "[where]"
@@ -978,7 +989,8 @@ wifi_status() { # DTB
 
 # Perch appends small archives to a Debian installer's initramfs (the kernel unpacks them all):
 # di-keep.gz keeps ChromeOS kernel partitions marked through guided partitioning; di-media.gz makes an
-# installer whose media is a DEBIAN-ISO partition find it, also on an internal disk.
+# installer whose media is a DEBIAN-ISO partition of an internal disk or SD card find it (the installer's
+# own search finds one on USB).
 add_installer_overlay() { # NAME...: the archives, from the bundle or else the initramfs; changes INITRD
 	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 0
 	_ov_files=""; _ov_names=""
@@ -1001,7 +1013,9 @@ add_installer_overlay() { # NAME...: the archives, from the bundle or else the i
 # Perch's additions; letter p leaves it as it is.
 installer_additions() { # FLAGS
 	_ia_media=""
-	[ "$GPTNAME" = DEBIAN-ISO ] && _ia_media=di-media.gz
+	if [ "$GPTNAME" = DEBIAN-ISO ]; then
+		case $(drive_of "$ROOTP") in usb:*) ;; *) _ia_media=di-media.gz;; esac
+	fi
 	case "$KERNEL" in */install.a64/*) ;; *) [ -n "$_ia_media" ] || return 0;; esac
 	case "$1" in
 		*p*) log "installer: left unchanged (letter p)"; out "installer: unchanged, without Perch's additions";;

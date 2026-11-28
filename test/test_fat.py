@@ -17,7 +17,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from perch import fat  # noqa: E402
+from perch import fakefw, fat  # noqa: E402
 
 FSCK = shutil.which("fsck.vfat") or "/usr/sbin/fsck.vfat"
 
@@ -151,6 +151,30 @@ class FatTest(unittest.TestCase):
     def test_size_is_exact(self):
         fat.make_fat32(self.img, 128 << 20, "PERCH", {"x": b"1"})
         self.assertEqual(os.path.getsize(self.img), 128 << 20)
+
+
+    def test_small_volumes_are_fat16_and_read_back(self):
+        files = {"perch/current": b"tools-1\n", "perch/a long file name.manifest": b"m" * 5000,
+                 "perch/logs": None, "big.bin": bytes(range(256)) * 9000, "empty": b""}
+        fat.make_volume(self.img, 16 << 20, "PERCH", files, mtime=0)
+        with open(self.img, "rb") as f:
+            boot = f.read(512)
+        self.assertEqual(boot[54:62], b"FAT16   ")
+        got = fat.read_fat32(self.img)
+        for name, data in files.items():
+            self.assertEqual(got[name], data, name)
+        view = fakefw.FAT32(self.img, 0, (16 << 20) // 512)
+        self.assertEqual(view.read("perch/a long file name.manifest"), b"m" * 5000)
+        self.assertEqual(view.read("big.bin"), files["big.bin"])
+        self.assertIn("current", view.listdir("perch"))
+        if shutil.which("fsck.fat"):
+            r = subprocess.run(["fsck.fat", "-n", self.img], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_make_volume_keeps_fat32_for_large_volumes(self):
+        fat.make_volume(self.img, 128 << 20, "PERCH", {"x": b"1"})
+        with open(self.img, "rb") as f:
+            self.assertEqual(f.read(512)[82:90], b"FAT32   ")
 
 
 if __name__ == "__main__":

@@ -199,8 +199,8 @@ def boot(path, work, console=CONSOLE):
 # ---------------------------------------------------------------- FAT32 (read only)
 
 class FAT32:
-    """Read-only FAT32 on one partition of a disk image. Long file names are read; deleted
-    entries are skipped. Enough for the PERCH partition (no writes, no FAT12/16)."""
+    """Read-only FAT32 or FAT16 on one partition of a disk image. Long file names are read; deleted
+    entries are skipped. Enough for the PERCH partition (no writes, no FAT12)."""
 
     def __init__(self, path, start_sector, sectors):
         self.path = path
@@ -209,16 +209,19 @@ class FAT32:
         with open(path, "rb") as f:
             f.seek(self.base)
             bs = f.read(SECTOR)
-        if bs[82:90] != b"FAT32   ":
-            raise FakeFWError("%s: partition at sector %d is not FAT32" % (path, start_sector))
+        self.small = bs[54:62] == b"FAT16   "
+        if not self.small and bs[82:90] != b"FAT32   ":
+            raise FakeFWError("%s: partition at sector %d is not FAT32 or FAT16" % (path, start_sector))
         self.bps = struct.unpack_from("<H", bs, 11)[0]
         self.spc = bs[13]
         reserved = struct.unpack_from("<H", bs, 14)[0]
         nfats = bs[16]
-        fatsz = struct.unpack_from("<I", bs, 36)[0]
-        self.root = struct.unpack_from("<I", bs, 44)[0]
+        fatsz = struct.unpack_from("<H", bs, 22)[0] if self.small else struct.unpack_from("<I", bs, 36)[0]
+        self.root = 0 if self.small else struct.unpack_from("<I", bs, 44)[0]
+        self.root_bytes = struct.unpack_from("<H", bs, 17)[0] * 32 if self.small else 0
         self.fat_at = self.base + reserved * self.bps
-        self.data_at = self.fat_at + nfats * fatsz * self.bps
+        self.root_at = self.fat_at + nfats * fatsz * self.bps
+        self.data_at = self.root_at + self.root_bytes
         self.clus_bytes = self.spc * self.bps
 
     def cluster_offset(self, clus):
@@ -227,16 +230,22 @@ class FAT32:
     def _chain(self, f, first):
         out = []
         clus = first
-        while 2 <= clus < 0x0FFFFFF7:
+        while 2 <= clus < (0xFFF7 if self.small else 0x0FFFFFF7):
             out.append(clus)
             if len(out) > 1 << 22:
                 raise FakeFWError("%s: cluster chain loops" % self.path)
-            f.seek(self.fat_at + clus * 4)
-            clus = struct.unpack("<I", f.read(4))[0] & 0x0FFFFFFF
+            f.seek(self.fat_at + clus * (2 if self.small else 4))
+            if self.small:
+                clus = struct.unpack("<H", f.read(2))[0]
+            else:
+                clus = struct.unpack("<I", f.read(4))[0] & 0x0FFFFFFF
         return out
 
     def _dir(self, f, first):
         data = bytearray()
+        if self.small and not first:  # the root directory of FAT16 is not in clusters
+            f.seek(self.root_at)
+            data += f.read(self.root_bytes)
         for c in self._chain(f, first):
             f.seek(self.cluster_offset(c))
             data += f.read(self.clus_bytes)

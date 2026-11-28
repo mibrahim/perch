@@ -46,6 +46,7 @@ WORK_DEFAULT = os.path.join(REPO, "build", "test", "v0")
 IMAGE_DEFAULT = os.path.join(REPO, "out", image.image_name("chromebook", "img"))
 INTERNAL_BYTES = 32 << 30
 INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "DEBIAN-ISO")
+KERN_MIN_SECTORS, PERCH_MIN_SECTORS = 64 * 2048, 128 * 2048  # the least an install makes them
 LINUX_FS_GUID = qemutest.LINUX_FS_GUID
 CONSOLE = "ttyAMA0"
 GUEST_HOST = "10.0.2.2"  # the host as seen from QEMU's user networking
@@ -54,9 +55,9 @@ GUEST_HOST = "10.0.2.2"  # the host as seen from QEMU's user networking
 EDIT_RE = r"Command line \(empty line keeps it\):\r?\n  (?P<shown>[^\r\n]*)\r?\n> "
 KERNEL_HANDOVER_RE = r"kexec: loaded|kexec -l failed|Boot failed"
 
-STAGE_ORDER = ["usb", "install", "internal", "repair", "debian-stick", "debian", "boot-debian", "fallback",
-               "states"]
-ON_REQUEST = ("debian-stick",)  # not part of a run of all stages: it installs a system, as "debian" does
+STAGE_ORDER = ["usb", "install", "internal", "repair", "debian-stick", "debian-perch-stick", "debian",
+               "boot-debian", "fallback", "states"]
+ON_REQUEST = ("debian-stick", "debian-perch-stick")  # not part of a run of all stages: it installs a system, as "debian" does
 STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
                  "f": "fallback", "b2": "states", "r": "repair"}
 DEBIAN_INSTALLER = r"^Install Debian 13"
@@ -149,12 +150,14 @@ def installer_extras(port):
             "preseed/url=http://%s:%d/preseed.cfg" % (GUEST_HOST, port))
 
 
-def check_install_layout(internal, usb):
+def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PERCH_MIN_SECTORS):
     """The internal disk after "Install Perch" against the layout of the v0 spec, section 1.
     Returns the list of problems (empty when it matches)."""
     problems = []
     ug = image.read_gpt(usb)
-    src = {p["name"]: p for p in ug["parts"]}
+    src = {p["name"]: dict(p) for p in ug["parts"]}
+    for name, least in (("PERCH-KERN", kern_min), ("PERCH", perch_min)):  # the lite stick's are smaller
+        src[name]["size"] = max(src[name]["size"], least)
     want = [
         ("PERCH-KERN-A", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (2, 0, 1)),
         ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (1, 0, 1)),
@@ -169,7 +172,7 @@ def check_install_layout(internal, usb):
         if p["type"] != typ:
             problems.append("%s: type %s, want %s" % (name, p["type"], typ))
         if p["size"] != s["size"]:
-            problems.append("%s: %d sectors, want %d (as on the USB stick)" % (name, p["size"], s["size"]))
+            problems.append("%s: %d sectors, want %d" % (name, p["size"], s["size"]))
         if flags is not None:
             fl = flags_of(p["attrs"])
             if fl != flags:
@@ -294,11 +297,12 @@ def _copy_sparse(src, dst):
     subprocess.run(["cp", "--sparse=always", src, dst], check=True)
 
 
-def part_sha(path, part):
+def part_sha(path, part, sectors=None):
+    """sha256 of a partition's contents, or of its first sectors."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         f.seek(part["start"] * 512)
-        left = part["size"] * 512
+        left = (sectors or part["size"]) * 512
         while left > 0:
             chunk = f.read(min(left, 1 << 20))
             if not chunk:
@@ -556,6 +560,10 @@ def _internal_blank(run):
 
 # ---------------------------------------------------------------- stages
 
+def has_installer(path):
+    return any(p["name"] in ("DEBIAN-ISO", "PERCH-ISO") for p in image.read_gpt(path)["parts"])
+
+
 def stage_usb(run):
     st = "usb"
     run.forget(st)
@@ -563,6 +571,7 @@ def stage_usb(run):
     with open(run.internal, "wb") as f:
         f.truncate(INTERNAL_BYTES)
     boot = fakefw.boot(run.usb, run.firmware_dir(st))
+    has_iso = has_installer(run.usb)
     s = Session(run, st, "stick", boot, stick=run.usb, internal=run.internal)
     try:
         m = wait_menu(s)
@@ -573,11 +582,15 @@ def stage_usb(run):
                   bool(re.search(r"n\) Install Perch to this Chromebook", buf)))
         view, entries, pos = menu_entries(s)
         titles = [t for _n, t in entries]
-        run.check(st, "menu lists 'Install Debian 13' with its submenu",
-                  bool(re.search(r"Install Debian 13\s+\(m\d+: more\)", view)))
-        run.check(st, "More offers 'Rescue (Debian)'", "d) Rescue (Debian)" in s.con.buf)
-        run.check(st, "the submenu holds the installer's other modes",
-                  any("Graphical expert install" in t for t in titles))
+        if has_iso:
+            run.check(st, "menu lists 'Install Debian 13' with its submenu",
+                      bool(re.search(r"Install Debian 13\s+\(m\d+: more\)", view)))
+            run.check(st, "More offers 'Rescue (Debian)'", "d) Rescue (Debian)" in s.con.buf)
+            run.check(st, "the submenu holds the installer's other modes",
+                      any("Graphical expert install" in t for t in titles))
+        else:
+            run.check(st, "a stick without an installer offers none, and no 'Built in' group",
+                      "Install Debian" not in s.con.buf and "Built in" not in view and "Rescue (Debian)" not in s.con.buf)
         time.sleep(5)  # let the graphical menu draw
         png = s.shot("menu-graphical")
         colours = png_colors(png)
@@ -590,7 +603,9 @@ def stage_usb(run):
         time.sleep(4)
         run.check(st, "Up draws the first screen again", file_sha(s.shot("menu-after-up")) == file_sha(png))
         # Information is a page of the graphical menu; leaving it with Enter starts nothing
-        for key in ("down", "down", "ret", "down", "down", "down"):  # More..., then its Information row
+        # More..., then its Information row (one row less above More... and on it without an installer)
+        keys = ("down", "down", "ret", "down", "down", "down") if has_iso else ("down", "ret", "down", "down")
+        for key in keys:
             s.q.send_key(key)
             time.sleep(2)
         more = s.shot("menu-more")
@@ -608,6 +623,9 @@ def stage_usb(run):
         run.check(st, "Perch powers off from the menu", s.wait_exit(180) is not None)
     finally:
         s.close(kill=True)
+    if not has_iso:
+        run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+        return
     # a second start: an entry chosen in the graphical menu, to see the console before kexec
     s = Session(run, st, "stick-gui", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
                 internal=run.internal)
@@ -706,8 +724,8 @@ def stage_install(run):
     for kname, uname in (("PERCH-KERN-A", "PERCH-KERN"), ("PERCH-KERN-B", "PERCH-KERN"),
                          ("DEBIAN-ISO", "DEBIAN-ISO")):
         if kname in inp and uname in usbp:
-            same = part_sha(run.usb, usbp[uname]) == part_sha(run.internal, inp[kname])
-            run.check(st, "%s is byte for byte the stick's %s" % (kname, uname), same)
+            same = part_sha(run.usb, usbp[uname]) == part_sha(run.internal, inp[kname], usbp[uname]["size"])
+            run.check(st, "%s starts with the stick's %s, byte for byte" % (kname, uname), same)
     try:
         run.check(st, "PERCH bundle files equal the stick's",
                   bundle_hashes(run.internal) == bundle_hashes(run.usb))
@@ -815,6 +833,14 @@ def stage_debian_stick(run):
     iso = os.path.join(os.path.dirname(run.internal), "own-stick.img")
     _copy_sparse(os.path.join(REPO, "cache", "iso", "debian-13.8.0-arm64-netinst.iso"), iso)
     stage_debian(run, "debian-stick", iso)
+
+
+def stage_debian_perch_stick(run):
+    """As stage debian, with the installer that a Perch stick carries (its DEBIAN-ISO, on USB), started from
+    the installed Perch: the installer finds its media by itself. Needs a disk with no system installed yet."""
+    stick = os.path.join(os.path.dirname(run.internal), "perch-stick.img")
+    shutil.copyfile(run.usb, stick)
+    stage_debian(run, "debian-perch-stick", stick)
 
 
 def stage_debian(run, st="debian", stick=None):
@@ -1003,7 +1029,7 @@ def stage_states(run):
               got == {"PERCH-KERN-A": (1, 0, 1), "PERCH-KERN-B": (2, 1, 0)}, str(got))
     usbk = [p for p in image.read_gpt(run.usb_newer)["parts"] if p["name"] == "PERCH-KERN"][0]
     run.check(st, "new slot holds this USB's kernel partition",
-              part_sha(run.internal, kern["PERCH-KERN-B"]) == part_sha(run.usb_newer, usbk))
+              part_sha(run.internal, kern["PERCH-KERN-B"], usbk["size"]) == part_sha(run.usb_newer, usbk))
     bh = bundle_hashes(run.internal)
     nb = bundle_hashes(run.usb_newer)
     run.check(st, "the new version's bundle files are on the internal PERCH",
@@ -1058,7 +1084,7 @@ def update_from_newer(run, st, name, old_ver, new_ver):
 
 
 STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal, "repair": stage_repair,
-               "debian-stick": stage_debian_stick,
+               "debian-stick": stage_debian_stick, "debian-perch-stick": stage_debian_perch_stick,
                "debian": stage_debian, "boot-debian": stage_boot_debian, "fallback": stage_fallback,
                "states": stage_states}
 

@@ -222,6 +222,17 @@ class PerchFsTest(unittest.TestCase):
                 'OWN_DISK=sda; OWN_NUM=2; keep_priority\n' % cases)
         self.assertEqual(self.ash_run(INIT_HEADER, body).strip(), "11")
 
+    def test_only_the_logs_of_the_last_starts_are_kept(self):
+        logs = os.path.join(self.tmp, "state", "perch", "logs")
+        os.makedirs(logs)
+        for n in (1, 70, 71, 99, 100):
+            for ext in ("log", "dmesg", "diag"):
+                open(os.path.join(logs, "boot-%04d.%s" % (n, ext)), "w").close()
+        open(os.path.join(logs, "note"), "w").close()
+        self.ash_run(INIT_HEADER, 'STATE_DIR="$1/state"; BOOTNO=100; prune_logs\n')
+        self.assertEqual(sorted({f.split(".")[0] for f in os.listdir(logs)}),
+                         ["boot-0071", "boot-0099", "boot-0100", "note"])
+
     def test_perch_partition_is_found_by_its_gpt_name(self):
         sysdir = os.path.join(self.tmp, "sys")
         for part, name in [("sda1", "PERCH-KERN-A"), ("sda2", "PERCH-KERN-B"), ("sda3", "PERCH"),

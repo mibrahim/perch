@@ -21,7 +21,8 @@ def cmd_build(a):
         try:
             build_mod.build(board=a.board, flavour=f, out_dir=a.out, kernel_compression=a.kernel_compression,
                             refresh=a.refresh, cmdline_extra=a.cmdline, allow_large=a.allow_large_kernel,
-                            iso=a.iso and os.path.abspath(a.iso), no_iso=a.no_iso, dtb_variant=a.dtb)
+                            iso=a.iso and os.path.abspath(a.iso), no_iso=a.no_iso, dtb_variant=a.dtb,
+                            lite=a.lite)
         except build_mod.KernelTooLarge as e:
             if a.kernel != "all":
                 raise
@@ -89,6 +90,9 @@ def main(argv=None):
                                  "first name part, e.g. ...-debian.img)")
     b.add_argument("--no-iso", action="store_true",
                    help="leave the installer ISO off the image (2 partitions; the image is named ...-noiso)")
+    b.add_argument("--lite", action="store_true",
+                   help="a small image for a rescue and update stick (about 50 MiB, no installer ISO; "
+                        "named ...-lite)")
     b.set_defaults(func=cmd_build)
 
     t = sub.add_parser("test", help="boot the built image's kernel and initramfs in QEMU")

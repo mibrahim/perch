@@ -126,6 +126,7 @@ def untar(data, dest):
 
 
 MOCK = r'''
+SI_K_MIN=0; SI_P_MIN=0  # the test disks have tiny partitions
 si_mount_part() { # DISK NUMBER DIR ro|rw: test stand-in: the partition is a tar archive
 	_mm_n=$(si_node "$1")
 	_mm_s=$($SI_CGPT show -i "$2" -b "$_mm_n" 2>/dev/null)
@@ -188,7 +189,7 @@ class SelfInstallTest(unittest.TestCase):
             f.write(tar_bytes(files))
         return path
 
-    def build_src(self, version="0.1.0", kern_data=None):
+    def build_src(self, version="0.1.0", kern_data=None, with_iso=True):
         """The USB stick: kernel (priority 15, successful 1), PERCH (bundle of VERSION), DEBIAN-ISO."""
         kern = self.rand(K * SECT, "kern.bin")
         if kern_data is not None:
@@ -201,8 +202,8 @@ class SelfInstallTest(unittest.TestCase):
             dict(name="PERCH-KERN", type=KERNEL, guid=g[0], start=2048, size=K,
                  attrs=cros_attrs(15, 0, 1), data=kern),
             dict(name="PERCH", type=DATA, guid=g[1], start=10240, size=P, data=perch),
-            dict(name="DEBIAN-ISO", type=DATA, guid=g[2], start=43008, size=I, data=iso),
-        ], SRC_SECTORS * SECT)
+        ] + ([dict(name="DEBIAN-ISO", type=DATA, guid=g[2], start=43008, size=I, data=iso)] if with_iso else []),
+            SRC_SECTORS * SECT)
         self.src_kpart = g[0].lower()
         return kern, perch
 
@@ -564,6 +565,22 @@ class SelfInstallTest(unittest.TestCase):
         self.assertEqual(self.slot_flags(), ((1, 0, 1), (0, 0, 0)))
         out = self.run_ash("echo OFFER=$(install_offer)\n", version="0.1.0 (kukui)")
         self.assertIn("OFFER=update 0.0.1 0.1.0 mmcblk0", out)
+
+    # ---------------------------------------------------------------- the lite stick
+    def test_install_from_a_lite_stick_makes_the_usual_slots_and_no_iso(self):
+        self.sysfs_default()
+        self.build_src(with_iso=False)
+        self.build_fresh_target()
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n\n",
+                           extra="SI_K_MIN=%d; SI_P_MIN=%d\n" % (K + 2048, P + 4096))
+        self.assertIn("RC=0", out)
+        p = parts(self.tgt)
+        self.assertEqual(sorted(p), ["PERCH", "PERCH-KERN-A", "PERCH-KERN-B"])
+        self.assertEqual([p[n]["size"] for n in ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH")],
+                         [K + 2048, K + 2048, P + 4096])
+        for n in ("PERCH-KERN-A", "PERCH-KERN-B"):
+            self.assertEqual(region(self.tgt, p[n]["start"], K), region(self.src, 2048, K))
+        self.assertEqual(self.slot_flags(), ((2, 0, 1), (1, 0, 1)))
 
     # ---------------------------------------------------------------- repair
     LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"  # what Debian's guided partitioning leaves

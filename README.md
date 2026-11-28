@@ -17,7 +17,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
 
-**Status: in development, version 0.1.5.** First device: HP Chromebook 11a (MT8183). See
+**Status: in development, version 0.1.6.** First device: HP Chromebook 11a (MT8183). See
 [docs/PLAN.md](docs/PLAN.md); the feasibility tests on real hardware are in [docs/PHASE0.md](docs/PHASE0.md).
 `bin/perch build` makes `out/perch-kukui-chromebook.img`; `bin/perch test` and `python3 -m perch.v0test`
 boot it in QEMU. **The graphical menu, the self-install and the update have so far run only in QEMU, not on a
@@ -154,6 +154,12 @@ sudo dd if=out/perch-kukui-chromebook.img of=/dev/sdX bs=4M conv=fsync status=pr
 ```
 
 `/dev/sdX` is the USB stick, not your PC's disk; check with `lsblk` first. Everything on it is erased.
+
+**A small rescue and update stick:** `bin/perch build --lite` makes `out/perch-kukui-chromebook-lite.img`,
+about 50 MiB, for a stick of 60 MB or more. It starts, installs, updates and repairs Perch like the full
+image, but carries no Debian installer: installing a Linux then needs an installer ISO on another stick.
+The internal drive gets the same partition sizes as from the full image, so either kind of stick can
+update it later.
 
 ### 4. Boot Perch
 

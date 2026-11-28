@@ -364,11 +364,12 @@ class LayoutAndSnapshot(Tmp):
              "start": 10240, "size": 2048},
         ]
         image.write_gpt_image(good, ints, 32 * MiB)
-        self.assertEqual(v0test.check_install_layout(good, usb), [])
+        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0), [])
+        self.assertTrue(v0test.check_install_layout(good, usb))  # the real least sizes are far larger
         bad = self.path("bad.img")
         ints[0]["attrs"] = image.cros_attrs(2, 1, False)  # wrong flags for slot A
         image.write_gpt_image(bad, ints, 32 * MiB)
-        problems = v0test.check_install_layout(bad, usb)
+        problems = v0test.check_install_layout(bad, usb, 0, 0)
         self.assertTrue(any("PERCH-KERN-A" in p and "want (2, 0, 1)" in p for p in problems), problems)
 
     def test_snapshot_diff_reports_changes(self):

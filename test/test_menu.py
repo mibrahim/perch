@@ -87,7 +87,7 @@ sdc iso9660 - - UBUNTU
 
 # run after init is sourced: the consoles print to stdout, and blkid and mount are the fakes
 HEADER = """out() { printf '%s\\n' "$*"; }; outn() { printf '%s' "$*"; }
-VERSION=0.1.0; HANDOVER=""; CMD_TIMEOUT=""; CMD_DEFAULT=""; INSTALLED=0; PERCH_FALLBACK=""
+VERSION=0.1.0; HANDOVER=""; CMD_TIMEOUT=""; CMD_DEFAULT=""; INSTALLED=0; PERCH_FALLBACK=""; OWN_DISK=${PERCH_TEST_OWN:-sdb}
 perch_installed() { return 1; }; dmesg() { :; }  # Information must not look at the machine running the test
 blkid() { # the table BLKID_TABLE: "partition TYPE UUID PARTUUID LABEL"
 	_b_f=""; for _b_a in "$@"; do _b_d=$_b_a; done
@@ -342,16 +342,28 @@ class MenuTest(unittest.TestCase):
     def test_perch_additions_go_to_debian_installers_only(self):
         iso = "/mnt/sdb/install.a64/vmlinuz"
         body = ('add_installer_overlay() { echo "$*"; }; log() { :; }\n'
-                'for case in "DEBIAN-ISO ISO" "- ISO" "ROOT /mnt/sdc/casper/vmlinuz" "ROOT /mnt/mmcblk0p3/vmlinuz"; do\n'
-                '  GPTNAME=${case% *}; KERNEL=${case#* }; echo "[$GPTNAME] $(installer_additions "")"\n'
-                'done\n'
-                'GPTNAME=-; KERNEL=ISO; for f in v p vp; do echo "$f: $(installer_additions $f)"; done\n').replace("ISO\"", iso + "\"").replace("=ISO;", "=" + iso + ";")
+                'drive_of() { case $1 in sd*) echo usb:${1%[0-9]};; *) echo internal;; esac; }\n'
+                'run() { GPTNAME=$1 ROOTP=$2 KERNEL=$3; echo "[$1 $2] $(installer_additions "$4")"; }\n'
+                'run DEBIAN-ISO mmcblk0p4 ' + iso + '\n'
+                'run DEBIAN-ISO sda3 ' + iso + '\n'
+                'run - sdc ' + iso + '\n'
+                'run ROOT sdc /mnt/sdc/casper/vmlinuz\n'
+                'run ROOT mmcblk0p3 /mnt/mmcblk0p3/vmlinuz\n'
+                'for f in v p vp; do run - sdc ' + iso + ' $f; done\n')
         self.assertEqual(self.ash(body).splitlines(), [
-            "[DEBIAN-ISO] di-keep.gz di-media.gz",  # the built-in installer: it must also find its media
-            "[-] di-keep.gz",                       # a Debian ISO on a stick of the user's
-            "[ROOT] ", "[ROOT] ",                   # another distro's installer, an installed system
-            "v: di-keep.gz", "p: installer: unchanged, without Perch's additions",
-            "vp: installer: unchanged, without Perch's additions"])
+            "[DEBIAN-ISO mmcblk0p4] di-keep.gz di-media.gz",  # internal: the installer must also find its media
+            "[DEBIAN-ISO sda3] di-keep.gz",                   # on a stick it finds the media by itself
+            "[- sdc] di-keep.gz",                             # a Debian ISO on a stick of the user's
+            "[ROOT sdc] ", "[ROOT mmcblk0p3] ",               # another distro's installer, an installed system
+            "[- sdc] di-keep.gz",
+            "[- sdc] installer: unchanged, without Perch's additions",
+            "[- sdc] installer: unchanged, without Perch's additions"])
+
+    def test_only_the_iso_beside_the_running_perch_is_built_in(self):
+        # started from the internal disk (here mmcblk0) with a Perch stick plugged in
+        out = self.ash("menu\n", scan=True, env={"PERCH_TEST_OWN": "mmcblk0"}).split("\n")
+        self.assertNotIn("Built in", out)
+        self.assertTrue(any("Install Debian 13 (USB stick)" in x for x in out), out)
 
     def test_additions_are_appended_after_the_installer_initramfs(self):
         for name, text in (("initrd", "INITRD"), ("di-keep.gz", "KEEP"), ("di-media.gz", "MEDIA")):

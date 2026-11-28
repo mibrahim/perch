@@ -46,6 +46,8 @@ TEST_TREES = {"kukui": ("mt8183-kukui-jacuzzi-kappa.dtb",)}
 
 KERN_MIB = 64     # kernel partition size
 PERCH_MIB = 128   # FAT32 PERCH partition: bundle, logs, settings
+# the "lite" image, for a small stick kept for rescue and updates: smaller partitions (FAT16 PERCH), no ISO
+LITE_KERN_MIB, LITE_PERCH_MIB = 32, 16
 # files of initramfs/ that are also in the bundle's lib/ (and in the initramfs's lib/perch/)
 LIB_SCRIPTS = ("grub.awk", "dtb.sh", "perchfs.sh", "menu.sh", "gui.sh", "selfinstall.sh")
 
@@ -184,7 +186,7 @@ def di_overlay(name):
     return gzip.compress(ov.to_cpio(), 9, mtime=0)
 
 
-def make_perch_partition(work, version, trees, kexec, epoch, log=log):
+def make_perch_partition(work, version, trees, kexec, epoch, log=log, size_mib=PERCH_MIB):
     """The PERCH partition (FAT32, design sections 2 and 3) as a file in work: the bundle (perch.sh,
     lib/, sbin/kexec, bin/perch-gui when built, the device trees, graphics) and an empty perch/logs/.
     Returns (path, bundle info)."""
@@ -218,13 +220,13 @@ def make_perch_partition(work, version, trees, kexec, epoch, log=log):
     files = dict(bun["partition_files"])
     files["perch/logs/"] = None
     path = os.path.join(work, "perch-partition.fat")
-    fat.make_fat32(path, PERCH_MIB << 20, "PERCH", files, mtime=epoch)
+    fat.make_volume(path, size_mib << 20, "PERCH", files, mtime=epoch)
     log("bundle %s: %.1f MB squashfs, %d files" % (bun["name"], bun["sqfs_bytes"] / 1e6, len(bun["contents"])))
     return path, bun
 
 
 def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", refresh=False,
-          cmdline_extra="", allow_large=False, iso=None, no_iso=False, dtb_variant=None):
+          cmdline_extra="", allow_large=False, iso=None, no_iso=False, dtb_variant=None, lite=False):
     t0 = time.time()
     version = perch_version()
     flavour = flavour or default_kernel(board)
@@ -233,9 +235,14 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
     check_host_tools(kernel_compression)
     if iso and no_iso:
         raise SystemExit("--iso and --no-iso cannot be used together")
+    if lite and (iso or no_iso):
+        raise SystemExit("--lite never carries an ISO: leave out --iso and --no-iso")
+    kern_mib, perch_mib = (LITE_KERN_MIB, LITE_PERCH_MIB) if lite else (KERN_MIB, PERCH_MIB)
     iso_tag = None
     iso_path = None     # the installer ISO that goes on partition 3, if any
-    if no_iso:
+    if lite:
+        iso_tag = "lite"
+    elif no_iso:
         iso_tag = "noiso"
     elif iso:
         image.check_iso(iso)
@@ -458,15 +465,16 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
         raise SystemExit("vbutil_kernel --verify failed:\n" + text)
     log("kpart %.1f MB (kernel %s %.1f MB, initramfs %.1f MB), vbutil_kernel --verify OK" % (
         os.path.getsize(kpart) / 1e6, kcomp, os.path.getsize(kfile) / 1e6, os.path.getsize(initrd) / 1e6))
-    if os.path.getsize(kpart) > KERN_MIB << 20:
-        raise SystemExit("kpart larger than the %d MiB kernel partition" % KERN_MIB)
+    if os.path.getsize(kpart) > kern_mib << 20:
+        raise SystemExit("kpart larger than the %d MiB kernel partition" % kern_mib)
 
     # ---- PERCH partition, installer ISO and GPT image (design section 1)
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0")
-    perch_img, bun = make_perch_partition(work, version, bundle_trees, bin_data["sbin/kexec"], epoch)
+    perch_img, bun = make_perch_partition(work, version, bundle_trees, bin_data["sbin/kexec"], epoch,
+                                          size_mib=perch_mib)
     img = os.path.join(out_dir, image.image_name(flavour, "img", tag))
     s0 = 2048
-    kern_s, perch_s = KERN_MIB * 2048, PERCH_MIB * 2048
+    kern_s, perch_s = kern_mib * 2048, perch_mib * 2048
     parts = [
         {"name": "PERCH-KERN", "type": image.CROS_KERNEL_GUID, "guid": str(uuid.uuid4()), "start": s0,
          "size": kern_s, "attrs": image.cros_attrs(15, 0, True), "data": kpart},
