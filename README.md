@@ -16,6 +16,8 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Boot any installed Linux, from any disk.
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
+* A Linux rescue login (**More... → Rescue**), from the USB stick or from the copy on the internal disk,
+  for fixing a system that doesn't start.
 
 **Status: in development, version 0.1.8.** One Chromebook works end to end: the **HP Chromebook 11a**
 (MT8183, "kukui"). On it, tested on the real machine:
@@ -28,6 +30,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 | Install Debian 13 with the built-in installer, then start it through Perch | works (Xfce desktop, Wi-Fi) |
 | Ubuntu 26.04 installers (Server and Desktop) | black screen after the handover, under investigation ([notes](docs/UBUNTU-11A.md)) |
 | Repair, the lite image, the large countdown, log capture (`g`) | works |
+| Rescue login, from the stick and from the internal drive | works |
 
 Plans and design: [docs/PLAN.md](docs/PLAN.md); the first hardware experiments: [docs/PHASE0.md](docs/PHASE0.md).
 
