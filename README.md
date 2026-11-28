@@ -16,7 +16,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Boot any installed Linux, from any disk.
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
-* A Linux rescue login (**More... → Rescue**), from the USB stick or from the copy on the internal disk,
+* A Linux rescue login (**More... → Rescue shell**, or the `s` key), from the USB stick or from the copy on the internal disk,
   for fixing a system that doesn't start.
 
 **Status: in development, version 0.1.8.** One Chromebook works end to end: the **HP Chromebook 11a**
