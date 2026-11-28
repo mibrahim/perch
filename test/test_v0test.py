@@ -485,5 +485,22 @@ class MenuWalker(unittest.TestCase):
         self.assertEqual(con.sent[-2:], ["m", "p"])
 
 
+class CoreTier(Tmp):
+    def test_parts_are_the_unit_tests_and_the_core_stages(self):
+        parts = v0test.core_parts("/img", "/work")
+        self.assertEqual([n for n, _c in parts], ["unit tests", "usb", "install+internal"])
+        self.assertIn("discover", parts[0][1])
+        self.assertEqual(parts[2][1][-4:], ["--stage", "install", "--stage", "internal"])
+        works = [c[c.index("--work-dir") + 1] for _n, c in parts[1:]]
+        self.assertEqual(len(set(works)), 2, "each group has disks of its own")
+
+    def test_a_failed_part_fails_the_run_and_the_others_still_report(self):
+        ok = [sys.executable, "-c", "print('3 of 3 checks passed')"]
+        bad = [sys.executable, "-c", "import sys; print('FAILED (failures=1)'); sys.exit(1)"]
+        self.assertEqual(v0test.run_parts([("a", ok)], self.path("w")), 0)
+        self.assertEqual(v0test.run_parts([("a", ok), ("b c", bad)], self.path("w")), 1)
+        self.assertTrue(os.path.exists(self.path("w/b-c.log")))
+
+
 if __name__ == "__main__":
     unittest.main()

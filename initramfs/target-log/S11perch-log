@@ -1,0 +1,4 @@
+#!/bin/sh
+# Added by Perch (menu letter g): the Debian installer runs this early in its start-up.
+[ -x /perch-log/busybox ] && /perch-log/busybox sh /perch-log/start
+exit 0

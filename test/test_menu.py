@@ -359,6 +359,17 @@ class MenuTest(unittest.TestCase):
             "[- sdc] installer: unchanged, without Perch's additions",
             "[- sdc] installer: unchanged, without Perch's additions"])
 
+    def test_letter_g_adds_the_log_capture_after_the_other_additions(self):
+        for name, text in (("initrd", "I"), ("di-keep.gz", "K"), ("di-log.gz", "L")):
+            self.write(os.path.join(self.tmp, name), text)
+        body = ('log() { :; }; PERCH_BUNDLE="$T"; drive_of() { echo usb:sda; }\n'
+                'for f in "" g; do INITRD="$T/initrd"; GPTNAME=- ROOTP=sda KERNEL=/mnt/sda/install.a64/vmlinuz\n'
+                '  installer_additions "$f"; log_capture "$f"; echo "[$f] $(cat "$INITRD")"; done\n'
+                'INITRD=; log_capture g\n').replace("$T", self.tmp)
+        self.assertEqual(self.ash(body).splitlines(), [
+            "[] IK", "log capture: the started system saves its kernel messages to PERCH for 3 minutes",
+            "[g] IKL", "log capture: not possible, Perch cannot add to this entry's initramfs"])
+
     def test_only_the_iso_beside_the_running_perch_is_built_in(self):
         # started from the internal disk (here mmcblk0) with a Perch stick plugged in
         out = self.ash("menu\n", scan=True, env={"PERCH_TEST_OWN": "mmcblk0"}).split("\n")

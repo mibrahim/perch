@@ -1,0 +1,18 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Added by Perch (menu letter g) to the initramfs of the system it starts, and run early by that system's own
+# startup. Starts the loop that saves the kernel's messages to PERCH, in a tmpfs of its own with its own
+# /dev, /proc and /sys: it keeps working after the system has moved to its real root. Never stops the start-up.
+B=/perch-log/busybox
+R=/perch-log-root
+[ -x $B ] && [ ! -e $R/loop ] || exit 0
+$B mkdir -p $R && $B mount -t tmpfs -o size=8m,mode=0700 perch-log $R || exit 0
+$B mkdir -p $R/bin $R/dev $R/proc $R/sys $R/mnt &&
+	$B cp $B $R/bin/busybox && $B cp /perch-log/loop $R/loop &&
+	$B mount -t devtmpfs perch-log-dev $R/dev &&
+	$B mount -t proc perch-log-proc $R/proc &&
+	$B mount -t sysfs perch-log-sys $R/sys || exit 0
+$B setsid $B chroot $R /bin/busybox sh /loop </dev/null >/dev/null 2>&1 &
+exit 0

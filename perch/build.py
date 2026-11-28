@@ -165,28 +165,46 @@ def check_host_tools(kernel_compression):
                          (", ".join(t for t, _p in missing), " ".join(pk)))
 
 
-# what Perch appends to a Debian installer's initramfs (initramfs/debian-installer/), per archive:
+BUSYBOX = "@busybox"  # in DI_OVERLAYS: the aarch64 static BusyBox of this build
+
+# what Perch appends to the initramfs of the system it starts, per archive (sources in
+# initramfs/debian-installer/ unless a path says otherwise):
 DI_OVERLAYS = {
     # for every Debian installer: guided partitioning must not unmark ChromeOS kernel partitions
     "di-keep.gz": (("partman-cros-keep", "usr/lib/partman/update.d/20perch-cros", 0o755),),
     # only for an installer whose media is a DEBIAN-ISO partition: its media search looks there too
     "di-media.gz": (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
                     ("perch-media", "usr/bin/perch-media", 0o755)),
+    # menu letter g, any system: saves the started kernel's messages to PERCH (initramfs/target-log/). Only in
+    # the bundle: it carries a BusyBox of its own, which the kernel partition has no room to hold twice
+    "di-log.gz": (("../target-log/conf.d", "conf/conf.d/zz-perch-log", 0o644),
+                  ("../target-log/S11perch-log", "usr/lib/debian-installer-startup.d/S11perch-log", 0o755),
+                  ("../target-log/start", "perch-log/start", 0o755),
+                  ("../target-log/loop", "perch-log/loop", 0o755),
+                  (BUSYBOX, "perch-log/busybox", 0o755)),
 }
+INITRAMFS_OVERLAYS = ("di-keep.gz", "di-media.gz")  # also in Perch's initramfs (the others: bundle only)
 
 
-def di_overlay(name):
+def di_overlay(name, busybox=None):
     """The gzipped cpio archive DI_OVERLAYS names. Never a preseed file: with one in its initramfs the
     installer runs on one console only, on a Chromebook the serial port."""
     src = os.path.join(REPO, "initramfs", "debian-installer")
     ov = cpio.Initramfs(mtime=int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0"))
     for source, dst, mode in DI_OVERLAYS[name]:
+        if source == BUSYBOX:
+            if busybox is None:
+                raise ValueError("%s needs the build's BusyBox" % name)
+            source = busybox
+        if isinstance(source, bytes):
+            ov.file(dst, source, mode)
+            continue
         with open(os.path.join(src, source), "rb") as f:
             ov.file(dst, f.read(), mode)
     return gzip.compress(ov.to_cpio(), 9, mtime=0)
 
 
-def make_perch_partition(work, version, trees, kexec, epoch, log=log, size_mib=PERCH_MIB):
+def make_perch_partition(work, version, trees, kexec, busybox, epoch, log=log, size_mib=PERCH_MIB):
     """The PERCH partition (FAT32, design sections 2 and 3) as a file in work: the bundle (perch.sh,
     lib/, sbin/kexec, bin/perch-gui when built, the device trees, graphics) and an empty perch/logs/.
     Returns (path, bundle info)."""
@@ -203,7 +221,7 @@ def make_perch_partition(work, version, trees, kexec, epoch, log=log, size_mib=P
     gui_bin = gui.build(os.path.join(REPO, "build", "gui", "perch-gui"), log=log)
     tree["bin/perch-gui"] = gui_bin
     tree.update(trees)
-    tree.update({name: di_overlay(name) for name in DI_OVERLAYS})
+    tree.update({name: di_overlay(name, busybox) for name in DI_OVERLAYS})
     gdir = os.path.join(work, "graphics")
     os.makedirs(gdir, exist_ok=True)
     wall = os.path.join(gdir, "wall.rgb")
@@ -406,7 +424,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
             dmap.append("%s %s" % (comp[0], os.path.basename(d)))
     ir.file("etc/perch/dtb-map", ("\n".join(dmap) + "\n").encode())
     ir.file("etc/perch/empty.cpio", cpio.Initramfs().to_cpio())
-    for name in DI_OVERLAYS:
+    for name in INITRAMFS_OVERLAYS:
         ir.file("etc/perch/" + name, di_overlay(name))
 
     for m in order:
@@ -470,8 +488,8 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
 
     # ---- PERCH partition, installer ISO and GPT image (design section 1)
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0")
-    perch_img, bun = make_perch_partition(work, version, bundle_trees, bin_data["sbin/kexec"], epoch,
-                                          size_mib=perch_mib)
+    perch_img, bun = make_perch_partition(work, version, bundle_trees, bin_data["sbin/kexec"],
+                                          bin_data["bin/busybox"], epoch, size_mib=perch_mib)
     img = os.path.join(out_dir, image.image_name(flavour, "img", tag))
     s0 = 2048
     kern_s, perch_s = kern_mib * 2048, perch_mib * 2048

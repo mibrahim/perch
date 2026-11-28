@@ -351,6 +351,7 @@ test_view() {
 	out "    b Debian's device tree     o unchanged tree of Perch's kernel (test images)"
 	out "    c clean shutdown first     u clean + display driver off     s kexec_file_load"
 	out "    p installer unchanged, without Perch's media search"
+	out "    g save the started system's kernel messages to PERCH (3 minutes)"
 	if [ -n "$SELF_N" ]; then . "$RUN/e/$SELF_N"; out "  $SELF_N) $TITLE"; fi
 	[ $INSTALLED = 0 ] && [ -n "$SELF_N" ] && out "  k) handover self-test: Perch starts itself (letters work too, e.g. kcu)"
 	out "  0) back"

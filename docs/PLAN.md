@@ -343,6 +343,19 @@ Debian arm64 container/VM; decide in phase 2.
 * **Real hardware:** the HP 11a first; a checklist per device (display, keyboard, touchpad, eMMC, SD,
   USB, Wi-Fi, audio after handover).
 
+### Test tiers (from 0.1.7)
+
+| Tier | When | What |
+|---|---|---|
+| **Unit** | every change | `python3 -m unittest discover -s test` (about 3 minutes) |
+| **Core** | every minor release: each image handed to a user | the unit tests and the QEMU stages `usb`, `install`, `internal`: `python3 -m perch.v0test --core` (after `bin/perch build`; `--image` for another one) |
+| **Area** | with a minor release, for each area it changed | self-install, update, boot flags or partition table: `states` and `repair`; installer additions or handover to an installer: the Debian install concerned (`debian`, `debian-stick`, `debian-perch-stick`); the log capture (letter `g`): `capture` |
+| **Full** | every major release | core, `repair`, `states` (with `--newer-image`), `debian`, `boot-debian`, `debian-stick`, `debian-perch-stick`, `capture`, and the 16 scenarios of `bin/perch test` |
+
+Several changes are gathered into one minor release rather than running QEMU for each. A stage is run with
+`python3 -m perch.v0test --stage NAME --image IMG --work-dir DIR`; most need the disks that `install` and
+`internal` leave in `DIR`. Every report names the stages that ran.
+
 ## 8. Phases
 
 0. **Feasibility on the real 11a (do first; it can kill the design).** Hand-built minimal Perch on

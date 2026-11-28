@@ -11,20 +11,38 @@ Started by Perch, Ubuntu's server and desktop installers show nothing on the 11a
 | Device tree | black with Debian 13's tree (`boot-0001`) and with Perch's 6.18 stock tree (`98o`, `boot-0002`). Ubuntu's own tree sits inside its squashfs and has not been tried. Debian's tree lacks most of the display graph that Ubuntu's and the 6.18 tree have, so it may be a second problem, but it is not the whole one |
 | Drivers | by the board's device tree and Ubuntu's module tables, every display driver is in the initrd or built in (mmsys, mutex, iommu, smi, drm, dsi phy, anx7625, panel, display PWM, pwm_bl, regulators, SPI, PMIC). Missing only from the initrd: touchpad and touchscreen, thermal, audio, video codec and CPU frequency drivers |
 | QEMU | the server ISO starts through Perch on the `virt` machine and reaches its language screen. This shows the kernel and initrd are handed over correctly; it says nothing about MediaTek hardware |
-| Memory | by the firmware's map, the kernel fits below 0x50000000 and the initrd above 0x54700000, clear of the reserved areas. Not verified: Perch does not log where `kexec` put the segments |
+| Memory | **unverified**: by the firmware's map there is room for the 72 MB kernel below 0x50000000 and for the 152 MB initrd above 0x54700000, clear of the reserved areas, but no boot so far has logged where `kexec_load` put them |
+| Keyboard | Ubuntu has `cros_ec`, `cros_ec_spi`, `spi_mt65xx` and `cros_ec_keyb` as modules (all in the initrd): there is no keyboard until udev in the initramfs has loaded them, so a key combination that does nothing says little |
+| On the 11a (`panic=10 --- console=tty0`) | black, no restart by itself, and Ctrl+Alt+Del (Ctrl+Alt+Backspace) after 3 minutes did nothing. So either it hangs, early or later, without panicking, or it is alive with neither display nor keyboard |
 
-## Next steps that need no new kernel
+## Next step: letter `g` (Perch 0.1.7)
 
-1. **Does it panic?** On the Chromebook, choose the installer with letter `e` (text menu) and add `panic=10`
-   to the command line. A reboot some seconds later means the kernel ran and panicked; a screen that stays
-   black means it hangs or runs without a display.
-2. **Capture the next kernel's log on the stick** (to be built): append to the installer's initramfs a udev
-   rule that, when the `PERCH` partition appears, keeps writing `dmesg` to it. It works with a dead screen
-   as long as the kernel reaches udev, and with any distribution whose initramfs runs udev.
-3. **Log the `kexec` segments** (`kexec -d`) into Perch's log (to be built).
-4. **Use the system's own tree** from the squashfs (`usr/lib/firmware/<version>/device-tree/mediatek/`):
-   Perch's kernel can mount it (squashfs with xz and zstd, loop). Worth building only once the screen works
-   or the log says the tree matters.
+In the text menu, the entry's number followed by `g` (for example `98g`) adds a small hook to the started
+system's initramfs. For 3 minutes it saves the kernel's messages every 5 seconds to
+`perch/logs/target-NNNN.dmesg` on every partition named `PERCH` (the stick's and the internal one's),
+mounting it only for the write, so a hard power-off keeps the last copy. It also makes Perch record in its
+own log where `kexec` put the kernel, initramfs and device tree.
+
+Give it at least 5 minutes: in QEMU, loading Ubuntu with `g` took about 3.5 minutes longer than without
+(the memory-layout record is not the cause; Debian's installer showed no such delay; why is not known). In
+QEMU the capture worked with Ubuntu Server and with Debian's installer.
+
+How to read the result, after switching the laptop off and starting Perch again:
+
+* **A new `target-NNNN.dmesg`:** the kernel reached its initramfs and storage came up. The file's first line
+  says how long after the start it was last written; its end shows what happened last.
+* **No new file:** the hook never saw a `PERCH` partition. Most likely the kernel stopped before its
+  initramfs ran. It could also be an initramfs that ran while neither the stick's nor the eMMC's driver came
+  up; the capture cannot tell these two apart. (Ubuntu's initrd has both sets of drivers as modules:
+  `xhci-mtk`, `usb-storage`/`uas`, `mtk-sd`.)
+
+## Other steps
+
+* **Use the system's own tree** from the squashfs (`usr/lib/firmware/<version>/device-tree/mediatek/`):
+  Perch's kernel can mount it (squashfs with xz and zstd, loop). Worth building only once the log says the
+  tree matters.
+* **If there is no file:** the remaining ways to see an early stop are a serial console (a SuzyQ cable) or a
+  Perch kernel of this project's own that hands the display over lit.
 
 ## Not worth it now
 

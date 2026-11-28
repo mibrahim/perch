@@ -991,8 +991,8 @@ wifi_status() { # DTB
 # di-keep.gz keeps ChromeOS kernel partitions marked through guided partitioning; di-media.gz makes an
 # installer whose media is a DEBIAN-ISO partition of an internal disk or SD card find it (the installer's
 # own search finds one on USB).
-add_installer_overlay() { # NAME...: the archives, from the bundle or else the initramfs; changes INITRD
-	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 0
+add_installer_overlay() { # NAME...: the archives, from the bundle or else the initramfs; changes INITRD; true if so
+	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 1
 	_ov_files=""; _ov_names=""
 	for _ov_n in "$@"; do
 		_ov=${PERCH_BUNDLE:-/etc/perch}/$_ov_n
@@ -1000,12 +1000,14 @@ add_installer_overlay() { # NAME...: the archives, from the bundle or else the i
 		if [ -f "$_ov" ]; then _ov_files="$_ov_files $_ov"; _ov_names="$_ov_names $_ov_n"
 		else log "installer: $_ov_n is missing"; fi
 	done
-	[ -n "$_ov_files" ] || return 0
-	if cat "$INITRD" $_ov_files > $RUN/installer.initrd 2>>"$LOG"; then
+	[ -n "$_ov_files" ] || return 1
+	# through a new file: the initramfs so far may itself be the one made by an earlier call
+	if cat "$INITRD" $_ov_files > $RUN/initrd.new 2>>"$LOG" && mv $RUN/initrd.new $RUN/installer.initrd; then
 		INITRD=$RUN/installer.initrd
 		log "installer: added to the initramfs:$_ov_names"
 	else
 		log "installer: could not add to the initramfs:$_ov_names"
+		return 1
 	fi
 }
 
@@ -1023,6 +1025,17 @@ installer_additions() { # FLAGS
 	esac
 }
 
+# Letter g: the started system saves its kernel's messages to PERCH for its first minutes (di-log.gz), to
+# see why it stops when it shows nothing. Asked for each time; never on by itself.
+log_capture() { # FLAGS
+	case "$1" in *g*) ;; *) return 0;; esac
+	if add_installer_overlay di-log.gz; then
+		out "log capture: the started system saves its kernel messages to PERCH for 3 minutes"
+	else
+		out "log capture: not possible, Perch cannot add to this entry's initramfs"
+	fi
+}
+
 boot_entry() { # N FLAGS (see the menu)
 	. "$RUN/e/$1"
 	flags=$2
@@ -1033,6 +1046,7 @@ boot_entry() { # N FLAGS (see the menu)
 	[ "$KIND" = self ] && ARGS="$ARGS perch.handover=${flags:-default}"
 	unpack_kernel || { out "Could not unpack the kernel (see $LOG)."; return 1; }
 	installer_additions "$flags"
+	log_capture "$flags"
 	choose_dtb "$flags"
 	_ws=$(wifi_status "$DTB_PASS"); log "wifi node status in handed-over tree: $_ws"
 	out "wifi node status in handed-over tree: $_ws"
@@ -1064,6 +1078,7 @@ boot_entry() { # N FLAGS (see the menu)
 	log "handover: args=$ARGS"
 	# Without --initrd the device tree could still point at Perch's initramfs (set by the firmware),
 	# so an empty archive is passed instead; the kernel then mounts root= as usual.
+	case "$flags" in *g*) loader="$loader -d";; esac  # g: where kexec puts everything goes into the log
 	set -- kexec $loader -l "$KERNEL" --append="$ARGS" --initrd="${INITRD:-/etc/perch/empty.cpio}"
 	[ -n "$DTB_PASS" ] && set -- "$@" --dtb="$DTB_PASS"
 	if ! "$@" >> "$LOG" 2>&1; then
@@ -1258,7 +1273,7 @@ main() {
 			"gui:t"|"gui:T") GUI_OFF=1;;  # the text menu for the rest of this boot
 		esac
 		if [ $INSTALLED = 0 ] && [ -n "$SELF_N" ]; then  # "k" is the self-test entry by another name
-			case "$CHOICE" in [kK]|[kK][dwevcusotbp]*) CHOICE=$SELF_N${CHOICE#?};; esac
+			case "$CHOICE" in [kK]|[kK][dwevcusotbpg]*) CHOICE=$SELF_N${CHOICE#?};; esac
 		fi
 		change_view "$CHOICE" && continue
 		case "$CHOICE" in
@@ -1277,7 +1292,7 @@ main() {
 			p|P) release_all; poweroff -f;;
 			*)
 				n=${CHOICE%%[!0-9]*}; fl=${CHOICE#"$n"}
-				case "$fl" in *[!dwevcusotbp]*) n="";; esac
+				case "$fl" in *[!dwevcusotbpg]*) n="";; esac
 				if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le $NENT ]; then
 					boot_entry "$n" "$fl" || { out "Boot failed; back to the menu."; save_log; }
 				else

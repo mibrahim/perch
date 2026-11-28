@@ -115,6 +115,59 @@ class InstallerOverlayTest(unittest.TestCase):
                 self.assertEqual(got, want, (pid, name))
             self.assertEqual(subprocess.run(["sh", hook, d, "1", "free-space", "1", "pri/log", "free", "", ""]).returncode, 0)
 
+    def test_log_capture_archive(self):
+        data = gzip.decompress(build.di_overlay("di-log.gz", b"ELF busybox"))
+        for name in (b"conf/conf.d/zz-perch-log\0", b"usr/lib/debian-installer-startup.d/S11perch-log\0",
+                     b"perch-log/start\0", b"perch-log/loop\0", b"perch-log/busybox\0"):
+            self.assertIn(name, data)
+        self.assertIn(b"ELF busybox", data)
+        self.assertNotIn("di-log.gz", build.INITRAMFS_OVERLAYS)
+        with self.assertRaises(ValueError):
+            build.di_overlay("di-log.gz")
+
+    def test_log_loop_saves_to_perch_partitions_only(self):
+        """The loop with a stand-in BusyBox: it mounts what is named PERCH, writes a numbered file, unmounts."""
+        loop = os.path.join(build.REPO, "initramfs", "target-log", "loop")
+        with tempfile.TemporaryDirectory() as d:
+            disk = os.path.join(d, "disk")
+            os.makedirs(os.path.join(disk, "perch", "logs"))
+            for n in range(1, 13):
+                open(os.path.join(disk, "perch", "logs", "target-%04d.dmesg" % n), "w").close()
+            sysd = os.path.join(d, "sys")
+            for name, label in (("sda2", "PERCH"), ("sda3", "ROOT")):
+                os.makedirs(os.path.join(sysd, name))
+                with open(os.path.join(sysd, name, "uevent"), "w") as f:
+                    f.write("PARTNAME=%s\n" % label)
+            box = os.path.join(d, "busybox")
+            with open(box, "w") as f:
+                f.write('#!/bin/sh\ncmd=$1; shift\ncase $cmd in\n'
+                        'mount) echo "mount $*" >> "%(d)s/calls"; rm -rf "%(d)s/mnt"; cp -r "%(d)s/disk" "%(d)s/mnt";;\n'
+                        'umount) echo "umount $*" >> "%(d)s/calls"; rm -rf "%(d)s/disk"; mv "%(d)s/mnt" "%(d)s/disk";;\n'
+                        'dmesg) echo "[ 1.0] hello from the kernel";;\n'
+                        'sleep) :;;\n*) exec "$cmd" "$@";;\nesac\n' % {"d": d})
+            os.chmod(box, 0o755)
+            with open(loop) as f:
+                text = f.read()
+            for old, new in (("B=/bin/busybox", "B=" + box), ("/mnt", d + "/mnt"), ("/sys/class/block", sysd),
+                             ('"/num-$2"', '"%s/num-$2"' % d), ('"/told-$2"', '"%s/told-$2"' % d),
+                             ('[ -b "/dev/$d" ]', "true"), ("/dev/kmsg", d + "/kmsg"),
+                             ('cat /proc/uptime', 'echo 7'), ('$B cat /proc/cmdline', 'echo cmdline')):
+                text = text.replace(old, new)
+            script = os.path.join(d, "loop")
+            with open(script, "w") as f:
+                f.write(text)
+            subprocess.run(["sh", script], env=dict(os.environ, ROUNDS="3"), check=True, timeout=60)
+            logs = sorted(os.listdir(os.path.join(disk, "perch", "logs")))
+            self.assertEqual(logs[-1], "target-0013.dmesg")   # one file for this start, rewritten each round
+            self.assertEqual(logs[0], "target-0004.dmesg")    # the ten newest stay
+            with open(os.path.join(disk, "perch", "logs", "target-0013.dmesg")) as f:
+                self.assertIn("hello from the kernel", f.read())
+            with open(os.path.join(d, "calls")) as f:
+                calls = f.read().splitlines()
+            self.assertEqual(len([c for c in calls if c.startswith("mount ")]), 3)
+            self.assertEqual(len([c for c in calls if c.startswith("umount ")]), 3)
+            self.assertTrue(all("/dev/sda2" in c for c in calls if c.startswith("mount ")), calls)
+
     def test_media_helper_leaves_usb_drives_to_the_installer(self):
         helper = os.path.join(build.REPO, "initramfs", "debian-installer", "perch-media")
         with tempfile.TemporaryDirectory() as d:

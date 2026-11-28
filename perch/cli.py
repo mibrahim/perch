@@ -39,7 +39,7 @@ def cmd_test(a):
         if len(chosen) > 1:
             raise SystemExit("--iso needs one kernel, not all")
         sys.exit(qemutest.run_iso(chosen[0], os.path.abspath(a.iso), entry=a.entry, minutes=a.minutes,
-                                  every=a.every))
+                                  every=a.every, suffix=a.suffix))
     if a.interactive and len(chosen) > 1:
         raise SystemExit("--interactive needs one kernel, not all")
     rc = 0
@@ -110,7 +110,7 @@ def main(argv=None):
     t.add_argument("--iso-image", help="boot an image built with --iso as a single USB disk")
     t.add_argument("--entry", default=r"Try or Install|^Graphical install  \[", help="--iso: regex for the menu entry to start")
     t.add_argument("--minutes", type=int, default=60, help="--iso: how long to watch it boot")
-    t.add_argument("--suffix", default="", help="--iso-image: handover letters for the entry, e.g. c or s")
+    t.add_argument("--suffix", default="", help="--iso and --iso-image: handover letters for the entry, e.g. c, s or g")
     t.add_argument("--every", type=int, default=60, help="--iso: seconds between screenshots")
     t.set_defaults(func=cmd_test)
 

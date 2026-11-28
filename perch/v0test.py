@@ -38,7 +38,7 @@ import threading
 import time
 import zlib
 
-from . import fakefw, image, install, qemutest, qmp
+from . import __version__, fakefw, image, install, qemutest, qmp
 from .build import REPO
 from .debs import log
 
@@ -55,9 +55,11 @@ GUEST_HOST = "10.0.2.2"  # the host as seen from QEMU's user networking
 EDIT_RE = r"Command line \(empty line keeps it\):\r?\n  (?P<shown>[^\r\n]*)\r?\n> "
 KERNEL_HANDOVER_RE = r"kexec: loaded|kexec -l failed|Boot failed"
 
-STAGE_ORDER = ["usb", "install", "internal", "repair", "debian-stick", "debian-perch-stick", "debian",
+STAGE_ORDER = ["usb", "install", "internal", "capture", "repair", "debian-stick", "debian-perch-stick", "debian",
                "boot-debian", "fallback", "states"]
-ON_REQUEST = ("debian-stick", "debian-perch-stick")  # not part of a run of all stages: it installs a system, as "debian" does
+ON_REQUEST = ("capture", "debian-stick", "debian-perch-stick")
+CORE_STAGES = (("usb",), ("install", "internal"))  # --core: each group on disks of its own, at the same time
+CAPTURE_WAIT = 300  # seconds after kexec: the installer's start under emulation and most of the 3 minutes  # not part of a run of all stages: it installs a system, as "debian" does
 STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
                  "f": "fallback", "b2": "states", "r": "repair"}
 DEBIAN_INSTALLER = r"^Install Debian 13"
@@ -564,12 +566,17 @@ def has_installer(path):
     return any(p["name"] in ("DEBIAN-ISO", "PERCH-ISO") for p in image.read_gpt(path)["parts"])
 
 
-def stage_usb(run):
-    st = "usb"
-    run.forget(st)
+def prepare_disks(run):
+    """A fresh copy of the image as the stick, and a blank internal disk."""
     shutil.copyfile(run.image, run.usb)
     with open(run.internal, "wb") as f:
         f.truncate(INTERNAL_BYTES)
+
+
+def stage_usb(run):
+    st = "usb"
+    run.forget(st)
+    prepare_disks(run)
     boot = fakefw.boot(run.usb, run.firmware_dir(st))
     has_iso = has_installer(run.usb)
     s = Session(run, st, "stick", boot, stick=run.usb, internal=run.internal)
@@ -673,7 +680,8 @@ def stage_usb(run):
 def stage_install(run):
     st = "install"
     run.forget(st)
-    _require_file(run.usb, "the USB copy", "stage usb")
+    if not os.path.exists(run.usb):  # on its own, without stage usb before it
+        prepare_disks(run)
     if not _internal_blank(run):
         raise StageFail("the internal disk is not blank; run stage usb first")
     boot = fakefw.boot(run.usb, run.firmware_dir(st))
@@ -825,6 +833,47 @@ def repair_from_stick(run, st, name):
         run.check(st, "%s: Perch restarts after the repair" % name, s.wait_exit(600) is not None)
     finally:
         s.close(kill=True)
+
+
+def stage_capture(run):
+    """Letter g: the Debian installer, started from the stick with the log capture, leaves its kernel's
+    messages on the stick's PERCH partition; the emulator is stopped without warning, as by a hard power-off."""
+    st = "capture"
+    run.forget(st)
+    prepare_disks(run)
+    before = {p["name"]: part_sha(run.usb, p) for p in image.read_gpt(run.usb)["parts"] if p["name"] != "PERCH"}
+    s = Session(run, st, "stick", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
+                internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        view, entries, pos = menu_entries(s)
+        n, _t = find_entry(entries, DEBIAN_INSTALLER)
+        if n is None:
+            raise StageFail("no installer entry")
+        answer(s, "%sg\n" % n)
+        k = s.con.wait_for(KERNEL_HANDOVER_RE, 600, start=pos)
+        after = s.con.buf[pos:]
+        run.check(st, "Perch says the messages will be saved and hands over",
+                  bool(k) and "loaded" in k.group(0) and "log capture: the started system saves" in after)
+        time.sleep(CAPTURE_WAIT)
+        s.shot("capture-running")
+    finally:
+        s.close(kill=True)  # no shutdown: what is on the disk now is what a hard power-off leaves
+    fat = fakefw.perch_fat(run.usb)
+    names = sorted(x for x in fat.listdir("perch/logs") if x.startswith("target-") and x.endswith(".dmesg"))
+    run.check(st, "one target-NNNN.dmesg is on the stick's PERCH", names == ["target-0001.dmesg"], str(names))
+    text = fat.read("perch/logs/" + names[-1]).decode("utf-8", "replace") if names else ""
+    run.check(st, "it holds the installer kernel's messages from its start",
+              "Linux version 6.12" in text and "perch: saving kernel messages" in text, "%d bytes" % len(text))
+    saved = re.search(r"saved ([0-9.]+) s after its start", text)
+    run.check(st, "it was rewritten for minutes",
+              bool(saved) and float(saved.group(1)) > 90, saved.group(0) if saved else "no time")
+    log_text = "".join(fat.read("perch/logs/" + x).decode("utf-8", "replace")
+                       for x in fat.listdir("perch/logs") if x.startswith("boot-") and x.endswith(".log"))
+    run.check(st, "Perch's log says where kexec put the segments", "segment[0]" in log_text)
+    changed = [p["name"] for p in image.read_gpt(run.usb)["parts"]
+               if p["name"] != "PERCH" and part_sha(run.usb, p) != before[p["name"]]]
+    run.check(st, "no other partition of the stick changed", not changed, str(changed))
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
 def stage_debian_stick(run):
@@ -1084,7 +1133,7 @@ def update_from_newer(run, st, name, old_ver, new_ver):
 
 
 STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal, "repair": stage_repair,
-               "debian-stick": stage_debian_stick, "debian-perch-stick": stage_debian_perch_stick,
+               "capture": stage_capture, "debian-stick": stage_debian_stick, "debian-perch-stick": stage_debian_perch_stick,
                "debian": stage_debian, "boot-debian": stage_boot_debian, "fallback": stage_fallback,
                "states": stage_states}
 
@@ -1150,6 +1199,55 @@ def run(image_path=IMAGE_DEFAULT, stages=None, work_dir=WORK_DEFAULT, from_stage
     return 0 if r.state["checks"] and all(c["ok"] for c in r.state["checks"]) else 1
 
 
+def manifest_of(image_path):
+    """The version of the bundle on an image's PERCH partition."""
+    fat = fakefw.perch_fat(image_path)
+    name = fat.read("perch/current").decode().strip()
+    return manifest_version(fat.read("perch/%s.manifest" % name).decode()) or "?"
+
+
+def core_parts(image_path, work_dir):
+    """(name, command) of the core tier's parts, which run at the same time (docs/PLAN.md, section 7)."""
+    parts = [("unit tests", [sys.executable, "-m", "unittest", "discover", "-s", "test"])]
+    for group in CORE_STAGES:
+        name = "+".join(group)
+        cmd = [sys.executable, "-m", "perch.v0test", "--image", image_path, "--fresh",
+               "--work-dir", os.path.join(work_dir, name)]
+        for stage in group:
+            cmd += ["--stage", stage]
+        parts.append((name, cmd))
+    return parts
+
+
+def run_parts(parts, work_dir):
+    """Runs the parts side by side, each with its output in a file of work_dir. Returns 0 when all passed."""
+    os.makedirs(work_dir, exist_ok=True)
+    running = []
+    for name, cmd in parts:
+        path = os.path.join(work_dir, name.replace(" ", "-") + ".log")
+        out = open(path, "wb")
+        running.append((name, path, out, subprocess.Popen(cmd, cwd=REPO, stdout=out, stderr=subprocess.STDOUT)))
+    failed = []
+    try:
+        for name, path, out, p in running:
+            code = p.wait()
+            out.close()
+            with open(path, "r", errors="replace") as f:
+                lines = f.read().splitlines()
+            summary = [x for x in lines if re.match(r"Ran \d+ tests|OK\b|FAILED|\d+ of \d+ checks passed|\[FAIL\]", x)]
+            log("core: %s: %s (%s)" % (name, "passed" if code == 0 else "FAILED", os.path.relpath(path, REPO)))
+            for x in summary:
+                log("    " + x)
+            if code:
+                failed.append(name)
+    finally:
+        for _name, _path, _out, p in running:
+            if p.poll() is None:
+                p.terminate()
+    log("core tier: " + ("FAILED: " + ", ".join(failed) if failed else "all passed"))
+    return 1 if failed else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m perch.v0test", description=__doc__.split("\n")[0])
     ap.add_argument("--image", default=IMAGE_DEFAULT, help="the Perch USB image (out/...img)")
@@ -1159,7 +1257,19 @@ def main(argv=None):
     ap.add_argument("--install-timeout", type=float, default=4.0, help="hours for the Debian install")
     ap.add_argument("--work-dir", default=WORK_DEFAULT)
     ap.add_argument("--fresh", action="store_true", help="delete the work directory first")
+    ap.add_argument("--core", action="store_true",
+                    help="the core tier, for every change and image: the unit tests and the stages usb, install "
+                         "and internal, side by side")
     a = ap.parse_args(argv)
+    if a.core:
+        if a.stage or a.from_stage:
+            ap.error("--core runs its own stages: leave out --stage and --from-stage")
+        work = a.work_dir if a.work_dir != WORK_DEFAULT else os.path.join(REPO, "build", "test", "core")
+        if not os.path.isfile(a.image):
+            raise SystemExit("no image at %s; build it with 'bin/perch build' first" % a.image)
+        have = manifest_of(a.image)
+        log("core tier on %s (Perch %s; the sources are %s)" % (os.path.relpath(a.image, REPO), have, __version__))
+        return run_parts(core_parts(os.path.abspath(a.image), work), work)
     return run(a.image, a.stage, a.work_dir, a.from_stage, a.newer_image, a.install_timeout, a.fresh)
 
 

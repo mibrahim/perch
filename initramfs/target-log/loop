@@ -1,0 +1,47 @@
+#!/bin/sh
+# Copyright 2026 The Perch Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Every 5 seconds for 3 minutes: the kernel's messages to perch/logs/target-NNNN.dmesg on every partition
+# named PERCH. Each time the partition is mounted, written, synced and unmounted, so a hard power-off keeps
+# the last copy. Nothing else is mounted for writing or written to.
+B=/bin/busybox
+KEEP=10
+
+save_to() { # DEVICE NAME
+	$B mount -t vfat -o rw,noatime "$1" /mnt 2>/dev/null || return 0
+	if [ -d /mnt/perch ]; then
+		$B mkdir -p /mnt/perch/logs
+		n=$($B cat "/num-$2" 2>/dev/null)
+		if [ -z "$n" ]; then # the first time: one above the highest number there
+			n=$($B ls /mnt/perch/logs | $B sed -n 's/^target-0*\([0-9][0-9]*\)\.dmesg$/\1/p' | $B sort -n | $B tail -n 1)
+			n=$(( ${n:-0} + 1 ))
+			echo $n > "/num-$2"
+		fi
+		f=/mnt/perch/logs/target-$($B printf %04d $n).dmesg
+		{
+			echo "perch: kernel messages of the system Perch started, saved $($B cut -d' ' -f1 /proc/uptime) s after its start"
+			$B cat /proc/cmdline
+			$B dmesg
+		} > "$f.tmp" 2>/dev/null && $B mv "$f.tmp" "$f"
+		for old in /mnt/perch/logs/target-*.dmesg; do
+			m=${old##*/target-}; m=${m%.dmesg}
+			case $m in ""|*[!0-9]*) continue;; esac
+			[ "$m" -gt $((n - KEEP)) ] || $B rm -f "$old"
+		done
+		$B sync
+		[ -e "/told-$2" ] || { echo "perch: saving kernel messages to $2 ($f)" > /dev/kmsg; : > "/told-$2"; }
+	fi
+	$B umount /mnt || { $B sleep 1; $B umount /mnt; }
+}
+
+round=0
+while [ $round -lt ${ROUNDS:-36} ]; do
+	for u in /sys/class/block/*/uevent; do
+		$B grep -qx 'PARTNAME=PERCH' "$u" 2>/dev/null || continue
+		d=${u%/uevent}; d=${d##*/}
+		[ -b "/dev/$d" ] && save_to "/dev/$d" "$d"
+	done
+	round=$((round + 1))
+	$B sleep ${PAUSE:-5}
+done
