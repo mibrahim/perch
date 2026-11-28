@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Perch: ARM Chromebook Linux Loader</title>
+<meta name="description" content="Perch lives in an ARM Chromebook's kernel partition, shows a menu, and starts the Linux you pick. No firmware flashing.">
+<meta property="og:title" content="Perch: ARM Chromebook Linux Loader">
+<meta property="og:description" content="Any Linux on your ARM Chromebook, on the stock firmware. Works on the HP Chromebook 11a with Debian 13.">
+<meta property="og:image" content="img/eagle.webp">
+<link rel="icon" href="img/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root {
+  --ink: #050d1a;          /* page: the logo's night-blue board */
+  --ink-2: #0a1830;
+  --ink-3: #10233f;
+  --line: #1d3557;
+  --text: #e6eef8;
+  --muted: #9fb3cc;
+  --gold: #f4b63f;          /* the eagle */
+  --gold-2: #ffd27a;
+  --cyan: #2ad4f5;          /* the circuit traces */
+  --danger: #ff7a6b;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --gutter: max(20px, env(safe-area-inset-left, 0px));
+  --gutter-r: max(20px, env(safe-area-inset-right, 0px));
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--ink); color: var(--text); font: 16px/1.6 var(--sans); }
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--cyan); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { color: var(--gold-2); }
+h1, h2, h3 { font-family: var(--display); line-height: 1.12; text-wrap: balance; margin: 0; }
+code, kbd { font-family: var(--mono); font-size: .92em; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 .35em; background: var(--ink-3); color: var(--gold-2); }
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: var(--gutter); padding-right: var(--gutter-r); }
+.label { font: 600 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--cyan); }
+
+/* top bar */
+.bar { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--ink) 82%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); padding-top: env(safe-area-inset-top, 0px); }
+.bar .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+.brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font: 700 20px var(--display); }
+.brand img { width: 34px; height: 34px; }
+.bar nav { margin-left: auto; display: flex; gap: 22px; font-size: 15px; }
+.bar nav a { color: var(--muted); text-decoration: none; }
+.bar nav a:hover { color: var(--text); }
+@media (max-width: 640px) { .bar nav a.opt { display: none; } }
+
+/* hero */
+.hero { position: relative; overflow: hidden; padding-block: clamp(56px, 10vw, 120px) clamp(48px, 8vw, 96px); isolation: isolate; }
+.hero::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(60% 70% at 78% 45%, color-mix(in srgb, var(--cyan) 14%, transparent), transparent 70%); }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 32px; align-items: center; }
+.hero .art { -webkit-mask-image: radial-gradient(closest-side, #000 62%, transparent); mask-image: radial-gradient(closest-side, #000 62%, transparent); aspect-ratio: 1365 / 1013; width: 100%; max-width: 100%; }
+@media (max-width: 860px) { .hero .wrap { grid-template-columns: minmax(0, 1fr); } .hero .art { order: -1; max-width: 420px; margin: -20px auto -30px; } }
+.hero h1 { font-size: clamp(40px, 7vw, 76px); letter-spacing: -.02em; max-width: 12ch; }
+.hero h1 em { font-style: normal; color: var(--gold); }
+.hero p.lead { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 52ch; margin: 22px 0 32px; }
+.hero p.lead strong { color: var(--text); font-weight: 600; }
+.cta { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.btn { display: inline-flex; align-items: center; gap: 10px; padding: 13px 22px; border-radius: 10px; font: 600 16px var(--sans); text-decoration: none; transition: transform .15s, box-shadow .15s; }
+.btn.primary { background: var(--gold); color: #1b1203; box-shadow: 0 8px 30px -10px var(--gold); }
+.btn.primary:hover { color: #1b1203; transform: translateY(-1px); box-shadow: 0 12px 34px -10px var(--gold); }
+.btn.ghost { border: 1px solid var(--line); color: var(--text); background: color-mix(in srgb, var(--ink-2) 70%, transparent); }
+.btn.ghost:hover { border-color: var(--cyan); color: var(--text); }
+.btn small { font-weight: 500; opacity: .75; }
+.status { margin-top: 28px; display: inline-flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); padding: 8px 14px; border: 1px solid var(--line); border-radius: 99px; background: color-mix(in srgb, var(--ink-2) 80%, transparent); }
+.status i { width: 8px; height: 8px; border-radius: 50%; background: #45e38a; box-shadow: 0 0 10px #45e38a; }
+
+/* facts strip */
+.facts { border-block: 1px solid var(--line); background: var(--ink-2); }
+.facts .wrap { display: grid; grid-template-columns: repeat(4, 1fr); padding-block: 26px; gap: 20px; }
+.fact b { display: block; font: 700 28px var(--display); color: var(--gold); }
+.fact span { color: var(--muted); font-size: 14px; }
+@media (max-width: 760px) { .facts .wrap { grid-template-columns: repeat(2, 1fr); } }
+
+section { padding-block: clamp(64px, 9vw, 110px); }
+.head { display: grid; gap: 12px; margin-bottom: 40px; max-width: 64ch; }
+.head h2 { font-size: clamp(30px, 4.4vw, 46px); }
+.head p { color: var(--muted); margin: 0; }
+
+/* the sequence */
+.seq { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 36px; align-items: start; }
+@media (max-width: 900px) { .seq { grid-template-columns: minmax(0, 1fr); } }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; counter-reset: s; }
+.steps button { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 10px; color: var(--muted); position: relative; overflow: hidden; }
+.steps button:hover { background: var(--ink-2); color: var(--text); }
+.steps button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.steps .n { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font: 600 14px var(--mono); border: 1px solid var(--line); color: var(--muted); }
+.steps .t { font-weight: 600; font-size: 15px; line-height: 1.3; }
+.steps button[aria-current="step"] { background: var(--ink-3); color: var(--text); }
+.steps button[aria-current="step"] .n { background: var(--gold); border-color: var(--gold); color: #1b1203; }
+.steps button.done .n { border-color: var(--cyan); color: var(--cyan); }
+.steps .prog { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: var(--gold); }
+@media (max-width: 900px) {
+  .steps { grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; }
+  .steps .t { white-space: nowrap; }
+}
+
+.stage { min-width: 0; }
+.laptop { position: relative; background: linear-gradient(#1b2433, #0f1622); border-radius: 18px 18px 6px 6px; padding: 14px 14px 18px; border: 1px solid #2a3a52; box-shadow: 0 40px 80px -30px #000, 0 0 0 1px #000 inset; }
+.laptop::after { content: ""; position: absolute; left: -4%; right: -4%; bottom: -14px; height: 14px; background: linear-gradient(#3a4a63, #1a2433); border-radius: 0 0 14px 14px; }
+.screen { position: relative; aspect-ratio: 16 / 10; background: #000; border-radius: 4px; overflow: hidden; max-width: 100%; }
+.frame { position: absolute; inset: 0; opacity: 0; transition: opacity .5s ease, transform .6s ease; transform: scale(1.015); }
+.frame.on { opacity: 1; transform: none; }
+.frame img { width: 100%; height: 100%; object-fit: cover; }
+.frame.photo img { object-fit: cover; }
+.term { padding: clamp(14px, 3vw, 34px); font: clamp(11px, 1.5vw, 15px)/1.7 var(--mono); color: #cfe3d4; background: radial-gradient(circle at 30% 20%, #0c1a14, #000 70%); height: 100%; }
+.term .p { color: var(--cyan); }
+.term .c { color: var(--gold-2); }
+.term .dim { color: #6f8a7a; }
+.term .cur { display: inline-block; width: .6em; height: 1.1em; background: #cfe3d4; vertical-align: -.2em; animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.cap { margin-top: 34px; display: grid; gap: 6px; min-height: 96px; }
+.cap h3 { font-size: 22px; }
+.cap p { margin: 0; color: var(--muted); max-width: 62ch; }
+.ctrl { display: flex; gap: 10px; margin-top: 16px; align-items: center; }
+.ctrl button { all: unset; cursor: pointer; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; color: var(--text); }
+.ctrl button:hover { border-color: var(--cyan); }
+.ctrl button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.ctrl svg { width: 16px; height: 16px; fill: currentColor; }
+.ctrl .note { font-size: 13px; color: var(--muted); margin-left: 8px; }
+
+/* how it works */
+.how { background: linear-gradient(var(--ink), var(--ink-2) 40%, var(--ink)); }
+.diagram { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--ink-2); padding: 18px; }
+.diagram svg { display: block; min-width: 760px; width: 100%; height: auto; }
+.disk { margin-top: 30px; }
+.disk .bar2 { display: flex; height: 54px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); font: 600 12px/1.2 var(--mono); }
+.disk .bar2 > div { display: grid; place-content: center; text-align: center; padding: 0 6px; border-right: 1px solid var(--ink); min-width: 0; overflow: hidden; }
+.disk .bar2 small { display: block; font-weight: 400; opacity: .8; }
+.k { background: color-mix(in srgb, var(--gold) 85%, #000); color: #1b1203; }
+.pf { background: color-mix(in srgb, var(--cyan) 60%, #000); color: #021318; }
+.iso { background: #2a4d7a; color: var(--text); }
+.free { background: repeating-linear-gradient(135deg, var(--ink-3) 0 10px, var(--ink-2) 10px 20px); color: var(--muted); flex: 1; }
+.disk p { color: var(--muted); font-size: 14px; margin: 10px 0 0; }
+@media (max-width: 640px) { .disk .bar2 { font-size: 10px; } .disk .bar2 small { display: none; } }
+
+/* features */
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+@media (max-width: 900px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.card { border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: var(--ink-2); display: grid; gap: 8px; align-content: start; }
+.card svg { width: 30px; height: 30px; stroke: var(--gold); fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.card h3 { font-size: 18px; }
+.card p { margin: 0; color: var(--muted); font-size: 15px; }
+
+/* real photo */
+.proof { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 40px; align-items: center; }
+@media (max-width: 860px) { .proof { grid-template-columns: minmax(0, 1fr); } }
+.proof figure { margin: 0; }
+.proof img { border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 30px 60px -30px #000; }
+.proof figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; }
+.board { margin-top: 18px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 15px; }
+.board div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.board div:first-child { border-top: 0; }
+.board .ok { color: #45e38a; font-weight: 600; white-space: nowrap; }
+.board .wip { color: var(--gold); font-weight: 600; white-space: nowrap; }
+
+.warn { border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--line)); background: color-mix(in srgb, var(--danger) 8%, var(--ink-2)); border-radius: 14px; padding: 20px 22px; color: var(--text); display: grid; gap: 6px; }
+.warn b { color: var(--danger); }
+.warn p { margin: 0; color: var(--muted); }
+
+.get { text-align: center; }
+.get .head { margin-inline: auto; justify-items: center; }
+.get .cta { justify-content: center; }
+.cmd { margin: 28px auto 0; max-width: 760px; text-align: left; background: #000; border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; font: 14px/1.6 var(--mono); overflow-x: auto; white-space: pre; color: #cfe3d4; }
+
+footer { border-top: 1px solid var(--line); padding-block: 34px calc(34px + env(safe-area-inset-bottom, 0px)); color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; }
+footer .sp { margin-left: auto; }
+
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .frame, .btn { transition: none; } .term .cur { animation: none; } }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="img/logo-256.webp" alt="" width="34" height="34">Perch</a>
+    <nav>
+      <a class="opt" href="#steps">Steps</a>
+      <a class="opt" href="#how">How it works</a>
+      <a href="#get">Download</a>
+      <a href="https://github.com/mibrahim/perch">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+<section class="hero">
+  <div class="wrap">
+    <div>
+    <p class="label">ARM Chromebook Linux Loader</p>
+    <h1 style="margin-top:14px">Any Linux on your <em>ARM Chromebook</em>.</h1>
+    <p class="lead">Perch is a tiny Linux that lives in the Chromebook's <strong>kernel partition</strong>. It starts on the stock firmware in developer mode, shows a menu, and boots the Linux you pick. <strong>No firmware flashing.</strong></p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/mibrahim/perch/releases/latest">Download Perch <small>0.1.8</small></a>
+      <a class="btn ghost" href="#steps">See it work</a>
+    </div>
+    <div class="status"><i></i>Works on the HP Chromebook 11a, with Debian 13</div>
+    </div>
+    <img class="art" src="img/eagle.webp" alt="Perch's logo: a golden eagle perched on a circuit board" width="1000" height="742">
+  </div>
+</section>
+
+<div class="facts">
+  <div class="wrap">
+    <div class="fact"><b>0</b><span>firmware changes</span></div>
+    <div class="fact"><b>~7 s</b><span>from Ctrl+U to the menu</span></div>
+    <div class="fact"><b>50 MiB</b><span>the lite rescue stick</span></div>
+    <div class="fact"><b>1 stick</b><span>Perch and the Debian installer on it</span></div>
+  </div>
+</div>
+
+<section id="steps">
+  <div class="wrap">
+    <div class="head">
+      <p class="label">From USB stick to Debian</p>
+      <h2>Seven steps. One stick, used once.</h2>
+      <p>Write Perch to a USB stick, install it to the Chromebook, and install Debian from the copy built into Perch.</p>
+    </div>
+
+    <div class="seq">
+      <ol class="steps" id="steplist"></ol>
+      <div class="stage">
+        <div class="laptop"><div class="screen" id="screen" aria-live="polite"></div></div>
+        <div class="cap"><h3 id="cap-t"></h3><p id="cap-p"></p></div>
+        <div class="ctrl">
+          <button id="prev" aria-label="Previous step"><svg viewBox="0 0 16 16"><path d="M10.5 2 4.5 8l6 6 1.4-1.4L7.3 8l4.6-4.6z"/></svg></button>
+          <button id="play" aria-label="Pause"><svg viewBox="0 0 16 16" id="playicon"><path d="M4 2h3v12H4zm5 0h3v12H9z"/></svg></button>
+          <button id="next" aria-label="Next step"><svg viewBox="0 0 16 16"><path d="M5.5 2 4.1 3.4 8.7 8l-4.6 4.6L5.5 14l6-6z"/></svg></button>
+          <span class="note" id="src"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="how" id="how">
+  <div class="wrap">
+    <div class="head">
+      <p class="label">How it works</p>
+      <h2>Perch starts first, then gets out of the way.</h2>
+      <p>The Chromebook's firmware loads Perch from a ChromeOS kernel partition, just as it would load ChromeOS. Perch finds the systems and installers on every disk, and hands over to the one you pick with <code>kexec</code>. After that it's gone from memory.</p>
+    </div>
+
+    <div class="diagram" role="img" aria-label="Firmware in developer mode loads Perch from a kernel partition; Perch shows a menu and starts Debian, an installer, or a system on USB or SD with kexec.">
+      <svg viewBox="0 0 960 300" font-family="Inter, system-ui, sans-serif">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#2ad4f5"/></marker>
+          <linearGradient id="g1" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#f4b63f"/></linearGradient>
+        </defs>
+        <g fill="none" stroke="#1d3557" stroke-width="1.5" opacity=".7">
+          <path d="M0 40h120l20 20h200"/><path d="M0 270h80l20-20h260"/><path d="M960 30H830l-20 20H700"/><path d="M960 280H850l-20-20H720"/>
+        </g>
+        <rect x="20" y="95" width="200" height="110" rx="14" fill="#10233f" stroke="#1d3557"/>
+        <text x="120" y="135" text-anchor="middle" fill="#e6eef8" font-size="17" font-weight="600">Stock firmware</text>
+        <text x="120" y="160" text-anchor="middle" fill="#9fb3cc" font-size="13">developer mode</text>
+        <text x="120" y="182" text-anchor="middle" fill="#9fb3cc" font-size="13">Ctrl+U · or the eMMC</text>
+
+        <path d="M220 150h70" stroke="#2ad4f5" stroke-width="2" marker-end="url(#ar)"/>
+        <text x="255" y="140" text-anchor="middle" fill="#2ad4f5" font-size="11" font-family="JetBrains Mono, monospace">loads</text>
+
+        <rect x="295" y="70" width="250" height="160" rx="16" fill="url(#g1)"/>
+        <text x="420" y="110" text-anchor="middle" fill="#1b1203" font-size="22" font-weight="700" font-family="Space Grotesk, Inter, sans-serif">Perch</text>
+        <text x="420" y="136" text-anchor="middle" fill="#3a2a06" font-size="13">PERCH-KERN-A / B</text>
+        <rect x="320" y="152" width="200" height="56" rx="8" fill="#050d1a"/>
+        <rect x="330" y="160" width="180" height="16" rx="3" fill="#2a64b0"/>
+        <text x="338" y="172" fill="#fff" font-size="10">Debian 13 (eMMC)</text>
+        <text x="338" y="194" fill="#9fb3cc" font-size="10">Install Debian 13 · More…</text>
+
+        <path d="M545 150h70" stroke="#2ad4f5" stroke-width="2" marker-end="url(#ar)"/>
+        <text x="580" y="140" text-anchor="middle" fill="#2ad4f5" font-size="11" font-family="JetBrains Mono, monospace">kexec</text>
+
+        <g font-size="14" fill="#e6eef8">
+          <rect x="625" y="40" width="315" height="58" rx="12" fill="#10233f" stroke="#1d3557"/>
+          <text x="645" y="65" font-weight="600">Installed Linux</text><text x="645" y="85" fill="#9fb3cc" font-size="12">eMMC, SD card or USB disk</text>
+          <rect x="625" y="121" width="315" height="58" rx="12" fill="#10233f" stroke="#1d3557"/>
+          <text x="645" y="146" font-weight="600">Debian installer</text><text x="645" y="166" fill="#9fb3cc" font-size="12">built into the stick and the eMMC copy</text>
+          <rect x="625" y="202" width="315" height="58" rx="12" fill="#10233f" stroke="#1d3557"/>
+          <text x="645" y="227" font-weight="600">Rescue shell</text><text x="645" y="247" fill="#9fb3cc" font-size="12">inside Perch, when a system won't start</text>
+        </g>
+      </svg>
+    </div>
+
+    <div class="disk">
+      <p class="label" style="margin:0 0 10px">The internal disk after installing Perch</p>
+      <div class="bar2">
+        <div class="k" style="flex:0 0 13%">KERN-A<small>64 MiB</small></div>
+        <div class="k" style="flex:0 0 13%">KERN-B<small>64 MiB</small></div>
+        <div class="pf" style="flex:0 0 15%">PERCH<small>128 MiB</small></div>
+        <div class="iso" style="flex:0 0 22%">DEBIAN-ISO<small>704 MiB</small></div>
+        <div class="free">the rest: your Linux</div>
+      </div>
+      <p>Two kernel slots: an update goes to the other slot and is tried once, so a bad update falls back to the version that worked.</p>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <div class="head">
+      <p class="label">What it does</p>
+      <h2>A boot menu ChromeOS never had.</h2>
+    </div>
+    <div class="grid">
+      <div class="card"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><h3>Boot any installed Linux</h3><p>From the eMMC, an SD card or a USB disk. Perch reads each system's own kernel and boot entries.</p></div>
+      <div class="card"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg><h3>Debian installer built in</h3><p>The Debian 13 network installer rides along on the stick and on the internal copy. No second stick.</p></div>
+      <div class="card"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/></svg><h3>Updates without erasing</h3><p>Plug in a newer stick and pick Update. The new version is tried once before it becomes the default.</p></div>
+      <div class="card"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m8 10 2 2-2 2M12 14h4"/></svg><h3>Rescue shell</h3><p>A Linux login from the stick or from the internal copy, for fixing a system that won't start.</p></div>
+      <div class="card"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg><h3>Repair</h3><p>Puts back the kernel partition types and boot flags when an installer has changed them.</p></div>
+      <div class="card"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10 6h4"/></svg><h3>A 50 MiB lite stick</h3><p>Perch alone, without the installer: for rescue and updates on that old small USB stick.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="proof" style="padding-top:0">
+  <div class="wrap proof">
+    <figure>
+      <img src="img/debian-xfce-11a.webp" alt="Debian 13 with the Xfce desktop on an HP Chromebook 11a" width="1280" height="727" loading="lazy">
+      <figcaption>A real HP Chromebook 11a: Debian 13 and Xfce, installed with Perch's built-in installer and started by Perch.</figcaption>
+    </figure>
+    <div>
+      <p class="label">Tested on hardware</p>
+      <h2 style="font-size:clamp(26px,3.6vw,38px);margin-top:12px">HP Chromebook 11a</h2>
+      <p style="color:var(--muted)">MediaTek MT8183, the "kukui" family. Perch runs on a Linux 6.18 kernel built for these Chromebooks.</p>
+      <div class="board">
+        <div><span>Menu from USB, keyboard and touchpad</span><span class="ok">works</span></div>
+        <div><span>Install to the eMMC, start without the stick</span><span class="ok">works</span></div>
+        <div><span>Debian 13 install, Xfce, Wi-Fi</span><span class="ok">works</span></div>
+        <div><span>Update, Repair, rescue shell, lite stick</span><span class="ok">works</span></div>
+        <div><span>Ubuntu 26.04</span><span class="wip">black screen, investigating</span></div>
+        <div><span>Other kukui models (e.g. Lenovo Duet)</span><span class="wip">not tested yet</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="get" id="get" style="padding-top:0">
+  <div class="wrap">
+    <div class="head">
+      <p class="label">Get Perch</p>
+      <h2>Write it to a stick and press Ctrl+U.</h2>
+      <p>Two images for the kukui Chromebooks: the standard one with the Debian installer (about 900 MiB), and the 50 MiB lite one.</p>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/mibrahim/perch/releases/latest">Download 0.1.8</a>
+      <a class="btn ghost" href="https://github.com/mibrahim/perch#readme">Step-by-step guide</a>
+    </div>
+    <div class="cmd"><span style="color:#2ad4f5">$</span> xz -dc perch-0.1.8-kukui.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</div>
+    <div class="warn" style="margin:28px auto 0;max-width:760px;text-align:left">
+      <span><b>Experimental software.</b> Starting Perch from the stick changes nothing on the Chromebook.</span>
+      <p>Installing Perch erases the internal disk, ChromeOS included. A ChromeOS recovery USB brings ChromeOS back. Back up first.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top" style="font-size:17px"><img src="img/logo-256.webp" alt="" width="28" height="28">Perch</a>
+    <span>Apache-2.0</span>
+    <a href="https://github.com/mibrahim/perch/blob/main/CREDITS.md">Credits</a>
+    <a href="https://github.com/mibrahim/perch" class="sp">github.com/mibrahim/perch</a>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const STEPS = [
+    { t: "Write the stick", p: "Download the image and write it to a USB stick from a Linux PC. The lite image fits a 64 MB stick.", term: true, src: "" },
+    { t: "Press Ctrl+U", p: "With the Chromebook in developer mode, press Ctrl+U at the “OS verification is off” screen. Perch's menu appears in about seven seconds.", img: "menu-usb.webp", src: "QEMU test machine, same image" },
+    { t: "Install Perch", p: "Perch shows the disk, what's on it and the new layout, then waits for you to type ERASE. Nothing is touched before that.", img: "install-warning.webp", src: "QEMU test machine, same image" },
+    { t: "Copied and checked", p: "Perch copies itself and the Debian installer to the eMMC, checks every copy against the source, and sets the boot flags.", img: "install-done.webp", src: "QEMU test machine, same image" },
+    { t: "Starts without the stick", p: "Unplug the stick. From now on, Ctrl+D at power-on starts Perch from the internal disk.", img: "menu-internal.webp", src: "QEMU test machine, same image" },
+    { t: "Install Debian 13", p: "Pick Install Debian 13. The Debian network installer starts from Perch's own copy, with display, keyboard and touchpad working.", img: "debian-installer.webp", src: "QEMU test machine, same image" },
+    { t: "Debian on the Chromebook", p: "Perch finds the new Debian and starts it, with Xfce and Wi-Fi. This one is a photo of the real HP Chromebook 11a.", img: "debian-xfce-11a.webp", photo: true, src: "HP Chromebook 11a" }
+  ];
+  const DUR = 5200;
+  const list = document.getElementById("steplist"), screen = document.getElementById("screen");
+  const capT = document.getElementById("cap-t"), capP = document.getElementById("cap-p"), src = document.getElementById("src");
+  const playBtn = document.getElementById("play"), playIcon = document.getElementById("playicon");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const frames = [], buttons = [];
+  STEPS.forEach((s, i) => {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = `<span class="n">${i + 1}</span><span class="t"></span><span class="prog"></span>`;
+    b.querySelector(".t").textContent = s.t;
+    b.addEventListener("click", () => { go(i); stop(); });
+    li.appendChild(b); list.appendChild(li); buttons.push(b);
+    const f = document.createElement("div");
+    f.className = "frame" + (s.photo ? " photo" : "");
+    if (s.term) {
+      f.innerHTML = `<div class="term"><div class="dim"># on your Linux PC, with the stick plugged in</div>
+<div><span class="p">$</span> lsblk -d -o NAME,SIZE,MODEL</div><div class="dim">sdb&nbsp;&nbsp;&nbsp;3.7G&nbsp;&nbsp;USB Flash Disk</div>
+<div><span class="p">$</span> <span class="c">xz -dc perch-0.1.8-kukui.img.xz | sudo dd of=/dev/sdb bs=4M conv=fsync</span></div>
+<div class="dim">941621248 bytes (942 MB, 898 MiB) copied</div><div><span class="p">$</span> <span class="cur"></span></div></div>`;
+    } else {
+      const img = new Image();
+      img.src = "img/" + s.img; img.alt = s.t; img.decoding = "async"; if (i > 1) img.loading = "lazy";
+      f.appendChild(img);
+    }
+    screen.appendChild(f); frames.push(f);
+  });
+
+  let cur = 0, playing = !reduce, t0 = 0, raf = 0, inView = true;
+  function go(i) {
+    cur = (i + STEPS.length) % STEPS.length;
+    frames.forEach((f, k) => f.classList.toggle("on", k === cur));
+    buttons.forEach((b, k) => {
+      b.toggleAttribute("aria-current", k === cur); if (k === cur) b.setAttribute("aria-current", "step");
+      b.classList.toggle("done", k < cur);
+      b.querySelector(".prog").style.width = "0";
+    });
+    capT.textContent = STEPS[cur].t; capP.textContent = STEPS[cur].p;
+    src.textContent = STEPS[cur].src ? "Screen: " + STEPS[cur].src : "";
+    const lb = buttons[cur]; if (lb.parentElement.parentElement.scrollWidth > lb.parentElement.parentElement.clientWidth) lb.scrollIntoView({ block: "nearest", inline: "center", behavior: reduce ? "auto" : "smooth" });
+    t0 = performance.now();
+  }
+  function tick(now) {
+    if (playing && inView) {
+      const k = Math.min(1, (now - t0) / DUR);
+      buttons[cur].querySelector(".prog").style.width = (k * 100) + "%";
+      if (k >= 1) go(cur + 1);
+    } else t0 = now - (parseFloat(buttons[cur].querySelector(".prog").style.width) || 0) / 100 * DUR;
+    raf = requestAnimationFrame(tick);
+  }
+  function setIcon() {
+    playIcon.innerHTML = playing ? '<path d="M4 2h3v12H4zm5 0h3v12H9z"/>' : '<path d="M4 2v12l10-6z"/>';
+    playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+  }
+  function stop() { playing = false; setIcon(); }
+  playBtn.addEventListener("click", () => { playing = !playing; if (playing) t0 = performance.now(); setIcon(); });
+  document.getElementById("prev").addEventListener("click", () => { go(cur - 1); stop(); });
+  document.getElementById("next").addEventListener("click", () => { go(cur + 1); stop(); });
+  document.getElementById("steps").addEventListener("keydown", e => {
+    if (e.key === "ArrowRight") { go(cur + 1); stop(); } else if (e.key === "ArrowLeft") { go(cur - 1); stop(); }
+  });
+  let sx = null;
+  screen.addEventListener("touchstart", e => { sx = e.touches[0].clientX; }, { passive: true });
+  screen.addEventListener("touchend", e => { if (sx === null) return; const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 40) { go(cur + (dx < 0 ? 1 : -1)); stop(); } sx = null; });
+  new IntersectionObserver(es => { inView = es[0].isIntersecting; }).observe(screen);
+  setIcon(); go(0); raf = requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
