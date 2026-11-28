@@ -28,11 +28,11 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 | Install Perch to the internal drive (eMMC), start from it without the stick | works |
 | Update Perch from a newer stick, without erasing | works |
 | Install Debian 13 with the built-in installer, then start it through Perch | works (Xfce desktop, Wi-Fi) |
-| Ubuntu 26.04 installers (Server and Desktop) | black screen after the handover, under investigation ([notes](docs/UBUNTU-11A.md)) |
+| Ubuntu 26.04 installers (Server and Desktop) | black screen after the handover, under investigation ([notes](designdocs/UBUNTU-11A.md)) |
 | Repair, the lite image, the large countdown, log capture (`g`) | works |
 | Rescue login, from the stick and from the internal drive | works |
 
-Plans and design: [docs/PLAN.md](docs/PLAN.md); the first hardware experiments: [docs/PHASE0.md](docs/PHASE0.md).
+Website: [mibrahim.github.io/perch](https://mibrahim.github.io/perch). Plans and design: [designdocs/PLAN.md](designdocs/PLAN.md); the first hardware experiments: [designdocs/PHASE0.md](designdocs/PHASE0.md).
 
 ## Your Linux stays independent of Perch
 
@@ -117,7 +117,7 @@ USB, booting your Linux) and what did not. Reports from other models are what tu
 
 ### What you need
 
-* An ARM Chromebook (see [docs/PLAN.md](docs/PLAN.md) for the models being tested; today the image is built
+* An ARM Chromebook (see [designdocs/PLAN.md](designdocs/PLAN.md) for the models being tested; today the image is built
   for the MT8183 "kukui" family).
 * A USB stick or USB SSD of 2 GB or more for Perch. The Debian 13 network installer is already on it.
 * For another distro: a second stick with that distro's installer ISO.
@@ -182,7 +182,7 @@ update it later.
 Plug the stick into the Chromebook, power on, and press **Ctrl+U** at the "OS verification is off"
 screen. (Ctrl+U, never Space.) The Perch menu appears:
 
-![Perch's menu started from USB: Install Perch to this Chromebook, the built-in Debian installer, More](docs/screenshots/v0-usb-menu.png)
+![Perch's menu started from USB: Install Perch to this Chromebook, the built-in Debian installer, More](designdocs/screenshots/v0-usb-menu.png)
 
 Choose with the arrow keys, the touchpad or a mouse, and press Enter. **More >** (or the right arrow) opens
 an item's other choices. **More...** holds rescue, settings, information, reboot and power off.
@@ -192,17 +192,17 @@ an item's other choices. **More...** holds rescue, settings, information, reboot
 Choose **Install Perch to this Chromebook**. Perch shows the internal disk and what is on it, and asks you
 to type `ERASE` and then `yes`. **This erases the whole internal disk, ChromeOS included.**
 
-![The warning: the disk, its partitions, the new layout, and the request to type ERASE](docs/screenshots/v0-install-warning.png)
+![The warning: the disk, its partitions, the new layout, and the request to type ERASE](designdocs/screenshots/v0-install-warning.png)
 
 Perch writes two kernel partitions (one for later updates), its data partition and the Debian installer,
 checks every copy, and leaves the rest of the disk free for your Linux.
 
-![Progress, checks and the request to remove the stick](docs/screenshots/v0-install-done.png)
+![Progress, checks and the request to remove the stick](designdocs/screenshots/v0-install-done.png)
 
 Remove the stick, press Enter, and at the "OS verification is off" screen press **Ctrl+D**. Perch now starts
 from the internal disk; the stick is no longer needed:
 
-![Perch's menu started from the internal disk](docs/screenshots/v0-internal-menu.png)
+![Perch's menu started from the internal disk](designdocs/screenshots/v0-internal-menu.png)
 
 **Updating Perch later:** boot a stick with a newer Perch; the menu offers "Update Perch on this
 Chromebook". It erases nothing: the new version goes to the second kernel partition, is tried once, and the
@@ -220,7 +220,7 @@ old one starts again if it fails.
   menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC. *On the HP 11a, the
   Ubuntu 26.04 live installer started by Perch showed a black screen; not solved yet.*
 
-![Debian 13 with Xfce on an HP Chromebook 11a, installed with Perch's built-in installer and started by Perch](docs/screenshots/hw-11a-debian-xfce.jpg)
+![Debian 13 with Xfce on an HP Chromebook 11a, installed with Perch's built-in installer and started by Perch](designdocs/screenshots/hw-11a-debian-xfce.jpg)
 
 *Debian 13 with Xfce on the HP Chromebook 11a (photo of the real screen), installed with Perch's built-in
 installer and started by Perch, Wi-Fi working.*
@@ -251,7 +251,7 @@ Ctrl+Alt+F1 rather than on the console shown after start-up.
 > your own stick. Ubuntu 26.04's installer keeps the type of existing partitions according to its code;
 > an install with it has not been tried. Other installers are unknown.
 
-![The Ubuntu 26.04.1 desktop installer, started by Perch in the QEMU test machine](docs/screenshots/qemu-ubuntu-installer.png)
+![The Ubuntu 26.04.1 desktop installer, started by Perch in the QEMU test machine](designdocs/screenshots/qemu-ubuntu-installer.png)
 
 *The Ubuntu 26.04.1 desktop installer, started from an earlier Perch menu in the QEMU test machine.
 Installing to the disk from there is not tested yet.*

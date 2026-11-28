@@ -412,7 +412,8 @@ After v0:
 perch/
   LICENSE  NOTICE  README.md
   graphics/            logo and wallpaper sources
-  docs/                PLAN.md, DEVICES.md, design notes
+  designdocs/          PLAN.md, DEVICES.md, design notes
+  docs/                the website (GitHub Pages)
   perch/               Python package: debs, cpio, fit, gpt, sign, devices, cli
   menu/                on-device menu (C, LVGL) + text fallback
   initramfs/           init script, module lists per board family

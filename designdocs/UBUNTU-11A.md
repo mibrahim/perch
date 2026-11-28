@@ -1,7 +1,7 @@
 # Ubuntu 26.04.1 on the HP Chromebook 11a: black screen
 
 Started by Perch, Ubuntu's server and desktop installers show nothing on the 11a (MT8183). Logs:
-`docs/hw-logs/2026-11-27-ubuntu-server/`. Status: **cause unknown**. Written 2026-11-27.
+`designdocs/hw-logs/2026-11-27-ubuntu-server/`. Status: **cause unknown**. Written 2026-11-27.
 
 ## What is known
 

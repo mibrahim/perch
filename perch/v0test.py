@@ -1209,7 +1209,7 @@ def manifest_of(image_path):
 
 
 def core_parts(image_path, work_dir):
-    """(name, command) of the core tier's parts, which run at the same time (docs/PLAN.md, section 7)."""
+    """(name, command) of the core tier's parts, which run at the same time (designdocs/PLAN.md, section 7)."""
     parts = [("unit tests", [sys.executable, "-m", "unittest", "discover", "-s", "test"])]
     for group in CORE_STAGES:
         name = "+".join(group)
