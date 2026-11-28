@@ -383,7 +383,10 @@ static void handle_event(struct ps_dev *d, const struct input_event_raw *e) {
 		if (e->code == BTN_LEFT || e->code == BTN_TOUCH) {
 			if (d->touchpad) {
 				if (e->code == BTN_TOUCH) return;   /* a finger on the pad is not a click */
-				if (!cursor_seen) { if (e->value) cursor_moved(); return; }  /* nothing hidden is clicked */
+				if (!cursor_seen) {                 /* nothing hidden is clicked */
+					if (e->value) { cursor_moved(); pointer_event(0, 0); }
+					return;
+				}
 			}
 			d->phys = e->value != 0;
 			if (d->abs || d->rel) pointer_event(d->phys, 0);
@@ -411,7 +414,10 @@ static void handle_event(struct ps_dev *d, const struct input_event_raw *e) {
 		uint32_t now = ps_now_ms();
 		if (d->touchpad) {
 			int touching = d->touching;
-			if (touching && !d->was_touching) { d->tap_t = now; d->tap_moved = 0; d->have_prev = 0; }
+			if (touching && !d->was_touching) {
+				d->tap_t = now; d->tap_moved = 0; d->have_prev = 0;
+				pointer_event(d->phys, 0);   /* no click, but the menu learns that someone is there */
+			}
 			if (touching && d->have_prev && d->have_xy == 3) {
 				int ddx = d->cur_x - d->prev_x, ddy = d->cur_y - d->prev_y;
 				if (ddx || ddy) {

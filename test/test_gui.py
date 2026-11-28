@@ -299,6 +299,17 @@ class GuiRenderTest(unittest.TestCase):
                 seen.append(top(f.read().split(b"\n", 3)[3]))
         self.assertEqual(len(set(seen)), 3, "the version and the installed version each change the header")
 
+    def test_countdown_is_drawn_large_in_the_lower_half(self):
+        blue = bytes((0x2f, 0x6f, 0xb3))  # the selection bar's colour
+
+        def blue_below_middle(px):
+            half = px[1366 * 3 * 420: 1366 * 3 * 660]
+            return sum(1 for i in range(0, len(half), 3) if half[i:i + 3] == blue)
+
+        still = blue_below_middle(self.render("no-countdown"))
+        counting = blue_below_middle(self.render("countdown", "--timeout", "5", "--default", "1"))
+        self.assertGreater(counting - still, 3000, "the number and the name, in the selection bar's blue")
+
     def test_mode_without_tty_fails_cleanly(self):
         if os.access("/dev/tty1", os.R_OK | os.W_OK):
             self.skipTest("this account can open /dev/tty1")

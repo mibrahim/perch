@@ -50,7 +50,8 @@ static uint8_t *render_buf;      /* render mode: W*H*3 RGB */
 
 static lv_display_t *disp;
 static lv_group_t *grp;
-static lv_obj_t *list_obj, *detail_lbl, *count_lbl, *cursor_obj;
+static lv_obj_t *list_obj, *detail_lbl, *cursor_obj;
+static int list_full_h;          /* the list's greatest height without a countdown */
 static lv_obj_t *row_obj[MAXREC + 2];
 static int row_rec[MAXREC + 2];   /* record index, -1 for "< Back" */
 static int nrow;
@@ -334,10 +335,12 @@ static void focus_row(int ri) {
 	update_detail(ri);
 }
 
+static void countdown_hide(void);
+
 static void countdown_stop(void) {
 	if (!cd_active) return;
 	cd_active = 0;
-	lv_label_set_text(count_lbl, "");
+	countdown_hide();
 }
 
 /* Nothing is chosen in the menu's first moments: an Enter or a click meant for what was on the screen
@@ -627,7 +630,8 @@ static void build_ui(void) {
 	lv_obj_set_style_max_width(list_obj, 900, 0);
 	lv_obj_set_height(list_obj, LV_SIZE_CONTENT);
 	/* the screen less the header (104), the footer bar (96), the gaps and any status lines */
-	lv_obj_set_style_max_height(list_obj, (int)H - 230 - nstatus * 30, 0);
+	list_full_h = (int)H - 230 - nstatus * 30;
+	lv_obj_set_style_max_height(list_obj, list_full_h, 0);
 	lv_obj_set_flex_flow(list_obj, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(list_obj, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 	lv_obj_set_style_pad_all(list_obj, 10, 0);
@@ -650,7 +654,7 @@ static void build_ui(void) {
 	lv_obj_set_flex_flow(band, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(band, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_all(band, 8, 0);
-	lv_obj_set_style_pad_row(band, 2, 0);
+	lv_obj_set_style_pad_row(band, 14, 0);
 
 	detail_lbl = lv_label_create(band);
 	lv_label_set_long_mode(detail_lbl, LV_LABEL_LONG_DOT);
@@ -658,14 +662,6 @@ static void build_ui(void) {
 	lv_obj_set_style_text_align(detail_lbl, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_set_style_text_font(detail_lbl, &lv_font_montserrat_18, 0);
 	lv_obj_set_style_text_color(detail_lbl, lv_color_hex(COL_TEXT), 0);
-
-	count_lbl = lv_label_create(band);
-	lv_label_set_long_mode(count_lbl, LV_LABEL_LONG_DOT);
-	lv_obj_set_width(count_lbl, LV_PCT(100));
-	lv_obj_set_style_text_align(count_lbl, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_text_font(count_lbl, &lv_font_montserrat_18, 0);
-	lv_obj_set_style_text_color(count_lbl, lv_color_hex(COL_ACCENT), 0);
-	lv_label_set_text(count_lbl, "");
 
 	lv_obj_t *foot = lv_label_create(band);
 	lv_label_set_long_mode(foot, LV_LABEL_LONG_DOT);
@@ -694,14 +690,120 @@ static void build_ui(void) {
 
 /* ---------------------------------------------------------------- countdown, keys, pointer */
 
+/* The countdown is large, in the selection bar's blue, centred in the lower half: the seconds left as the
+ * biggest thing on the screen, what starts under them. The menu's list stays above it meanwhile. */
+#define NUM_SCALE 3                     /* the digits: the 48 px font drawn three times as large */
+static lv_obj_t *cd_box, *cd_num, *cd_name;
+static lv_image_dsc_t num_dsc;
+static uint32_t *num_pixels;
+#define NUM_MAX_W 900
+#define NUM_MAX_H 200
+
+/* Draws the digits of TEXT into num_pixels. Each glyph of the 48 px font is enlarged by reading its
+ * coverage between the pixels and then steepening it, which keeps the edges sharp. */
+static void draw_number(const char *text) {
+	const lv_font_t *f = &lv_font_montserrat_48;
+	int w = 0, top = 0, bottom = 0;     /* pixels of the small font; y upwards from the baseline */
+	lv_font_glyph_dsc_t g;
+	for (const char *c = text; *c; c++) {
+		if (!lv_font_get_glyph_dsc(f, &g, (uint32_t)*c, 0)) continue;
+		w += g.adv_w;
+		if (g.ofs_y + g.box_h > top) top = g.ofs_y + g.box_h;
+		if (g.ofs_y < bottom) bottom = g.ofs_y;
+	}
+	int ow = w * NUM_SCALE, oh = (top - bottom) * NUM_SCALE;
+	if (ow <= 0 || oh <= 0 || ow > NUM_MAX_W || oh > NUM_MAX_H) return;
+	for (int i = 0; i < ow * oh; i++) num_pixels[i] = argb(0, 0, 0, 0);
+	int pen = 0;
+	for (const char *c = text; *c; c++) {
+		if (!lv_font_get_glyph_dsc(f, &g, (uint32_t)*c, 0) || !g.box_w || !g.box_h) continue;
+		lv_draw_buf_t *buf = lv_draw_buf_create(g.box_w, g.box_h, LV_COLOR_FORMAT_A8, 0);
+		if (!buf) return;
+		const lv_draw_buf_t *got = lv_font_get_glyph_bitmap(&g, buf);
+		if (got) {
+			int gw = g.box_w * NUM_SCALE, gh = g.box_h * NUM_SCALE;
+			int ox = (pen + g.ofs_x) * NUM_SCALE, oy = (top - g.ofs_y - g.box_h) * NUM_SCALE;
+			for (int y = 0; y < gh; y++) {
+				for (int x = 0; x < gw; x++) {
+					/* the source position of this pixel's centre, in 1/256 of a small pixel */
+					int sx = (2 * x + 1) * 128 / NUM_SCALE - 128, sy = (2 * y + 1) * 128 / NUM_SCALE - 128;
+					int x0 = (sx + 256) / 256 - 1, y0 = (sy + 256) / 256 - 1;
+					int fx = sx - x0 * 256, fy = sy - y0 * 256, v[4];
+					for (int k = 0; k < 4; k++) {
+						int px = x0 + (k & 1), py = y0 + (k >> 1);
+						v[k] = px < 0 || py < 0 || px >= g.box_w || py >= g.box_h
+						       ? 0 : got->data[(size_t)py * got->header.stride + px];
+					}
+					int a = ((v[0] * (256 - fx) + v[1] * fx) * (256 - fy) +
+					         (v[2] * (256 - fx) + v[3] * fx) * fy) >> 16;
+					a = (a - 128) * (NUM_SCALE * 9) / 10 + 128;
+					a = a < 0 ? 0 : a > 255 ? 255 : a;
+					int dx = ox + x, dy = oy + y;
+					if (a && dx >= 0 && dy >= 0 && dx < ow && dy < oh)
+						num_pixels[dy * ow + dx] = argb((uint32_t)a, (COL_FOCUS >> 16) & 255,
+						                                (COL_FOCUS >> 8) & 255, COL_FOCUS & 255);
+				}
+			}
+		}
+		lv_draw_buf_destroy(buf);
+		pen += g.adv_w;
+	}
+	num_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+	num_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+	num_dsc.header.w = ow; num_dsc.header.h = oh; num_dsc.header.stride = ow * 4;
+	num_dsc.data_size = ow * oh * 4; num_dsc.data = (const uint8_t *)num_pixels;
+	lv_image_set_src(cd_num, &num_dsc);
+	lv_obj_invalidate(cd_num);
+}
+
+static void countdown_show_left(void) {
+	char b[24];
+	snprintf(b, sizeof b, "%ld", cd_left);
+	draw_number(b);
+}
+
+static void countdown_hide(void) {
+	if (!cd_box) return;
+	lv_obj_add_flag(cd_box, LV_OBJ_FLAG_HIDDEN);
+	lv_obj_set_style_max_height(list_obj, list_full_h, 0);
+}
+
 static void countdown_start(void) {
 	if (!have_def || opt_timeout <= 0) return;
+	if (!num_pixels) num_pixels = alloc_pixels(NUM_MAX_W * NUM_MAX_H);
+	if (!num_pixels) return;            /* no countdown rather than one nobody sees */
 	cd_active = 1;
 	cd_left = opt_timeout;
 	cd_next_ms = ps_now_ms() + 1000;
+
+	cd_box = flex_box(lv_screen_active(), LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_width(cd_box, LV_PCT(100));
+	lv_obj_add_flag(cd_box, LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_obj_remove_flag(cd_box, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_pad_row(cd_box, 10, 0);
+	lv_obj_align(cd_box, LV_ALIGN_TOP_MID, 0, (int32_t)(H * 54 / 100));
+	cd_num = lv_image_create(cd_box);
+	cd_name = lv_label_create(cd_box);
+	lv_label_set_long_mode(cd_name, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(cd_name, LV_PCT(92));
+	lv_obj_set_height(cd_name, lv_font_montserrat_48.line_height);
+	lv_obj_set_style_text_align(cd_name, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_font(cd_name, &lv_font_montserrat_48, 0);
+	lv_obj_set_style_text_color(cd_name, lv_color_hex(COL_FOCUS), 0);
 	char b[256];
-	snprintf(b, sizeof b, "Starting %s in %ld s, press Esc to pause", def_name[0] ? def_name : def_key, cd_left);
-	lv_label_set_text(count_lbl, b);
+	snprintf(b, sizeof b, "Starting %s", def_name[0] ? def_name : def_key);
+	lv_label_set_text(cd_name, b);
+	lv_obj_t *hint = lv_label_create(cd_box);
+	lv_label_set_text(hint, "Press any key to stop");
+	lv_obj_set_style_text_font(hint, &lv_font_montserrat_18, 0);
+	lv_obj_set_style_text_color(hint, lv_color_hex(COL_DIM), 0);
+	countdown_show_left();
+
+	/* the list ends above the countdown, with the default in view */
+	lv_obj_set_style_max_height(list_obj, (int32_t)(H * 52 / 100) - 114, 0);
+	lv_obj_update_layout(list_obj);
+	for (int i = 0; i < nrow; i++)
+		if (row_rec[i] >= 0 && ps_streq(recs[row_rec[i]].key, def_key)) lv_obj_scroll_to_view(row_obj[i], LV_ANIM_OFF);
 }
 
 static void countdown_tick(uint32_t now) {
@@ -709,9 +811,7 @@ static void countdown_tick(uint32_t now) {
 	cd_next_ms += 1000;
 	cd_left--;
 	if (cd_left <= 0) finish(def_key, 0);
-	char b[256];
-	snprintf(b, sizeof b, "Starting %s in %ld s, press Esc to pause", def_name[0] ? def_name : def_key, cd_left);
-	lv_label_set_text(count_lbl, b);
+	countdown_show_left();
 }
 
 /* highlights the item of this page whose key is KEY; 0 when there is none */

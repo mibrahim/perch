@@ -69,6 +69,9 @@ DAMAGE = {
     "priorities": ({1: ["-P", "0", "-T", "0", "-S", "1"], 2: ["-P", "0", "-T", "0", "-S", "0"]},
                    {"PERCH-KERN-A": (2, 0, 1), "PERCH-KERN-B": (0, 0, 0)}),
 }
+MENU_BLUE = bytes((0x2f, 0x6f, 0xb3))  # the selection bar and the countdown
+COUNTDOWN_ROWS = (0.55, 0.85)  # where only the countdown is blue: the list ends above, the footer starts below
+COUNTDOWN_PIXELS = 3000  # the large number and the name have more
 GTK_COLOURS = 200  # the installer's banner has more; a text console has a handful
 
 
@@ -199,8 +202,23 @@ def diff_snapshots(before, after):
 
 
 def png_colors(path, step=2):
-    """Distinct colours in a PNG (8-bit RGB or RGBA, not interlaced), sampling every step-th row.
-    A text console has a few colours; a graphical menu with a wallpaper has thousands."""
+    """Distinct colours in a PNG, sampling every step-th row. A text console has a few colours; a graphical
+    menu with a wallpaper has thousands."""
+    colours = set()
+    for _y, _h, pixels in png_rows(path):
+        if _y % step == 0:
+            colours.update(pixels)
+    return len(colours)
+
+
+def png_count(path, rgb, top, bottom):
+    """Pixels of exactly the colour rgb between the rows at the fractions top and bottom of the height."""
+    return sum(pixels.count(rgb) for y, h, pixels in png_rows(path) if top * h <= y < bottom * h)
+
+
+def png_rows(path):
+    """(row number, height, the row's pixels as 3-byte RGB values) of a PNG (8-bit RGB or RGBA, not
+    interlaced)."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -224,7 +242,6 @@ def png_colors(path, step=2):
     stride = w * bpp
     raw = zlib.decompress(b"".join(idat))
     prev = bytearray(stride)
-    colours = set()
     for y in range(h):
         base = y * (stride + 1)
         ft = raw[base]
@@ -250,10 +267,8 @@ def png_colors(path, step=2):
                 line[i] = (line[i] + pred) & 0xFF
         elif ft != 0:
             raise ValueError("bad PNG filter %d" % ft)
-        if y % step == 0:
-            colours.update(bytes(line[i:i + 3]) for i in range(0, stride, bpp))
+        yield y, h, [bytes(line[i:i + 3]) for i in range(0, stride, bpp)]
         prev = line
-    return len(colours)
 
 
 def manifest_version(text):
@@ -879,6 +894,24 @@ def stage_boot_debian(run):
     _require_file(run.internal, "the internal disk", "stage debian")
     if not run.stage_passed("debian"):
         raise StageFail("stage debian did not pass; run it first")
+    # the countdown of the installed system: large in the lower half, and any key stops it
+    s = Session(run, st, "countdown", fakefw.boot(run.internal, run.firmware_dir(st + "-countdown")),
+                internal=run.internal)
+    try:
+        m = wait_menu(s)
+        seen, deadline = 0, time.time() + 30
+        while time.time() < deadline and seen < COUNTDOWN_PIXELS:
+            png = s.shot("countdown")
+            seen = png_count(png, MENU_BLUE, *COUNTDOWN_ROWS)
+        run.check(st, "the countdown is large in the lower half of the screen", seen >= COUNTDOWN_PIXELS,
+                  "%d blue pixels" % seen)
+        s.q.send_key("shift")
+        time.sleep(15)
+        left = png_count(s.shot("countdown-stopped"), MENU_BLUE, *COUNTDOWN_ROWS)
+        run.check(st, "a key hides the countdown", left < COUNTDOWN_PIXELS // 10, "%d blue pixels" % left)
+        run.check(st, "nothing starts after the countdown was stopped", "Starting: " not in s.con.buf[m.end():])
+    finally:
+        s.close(kill=True)
     boot = fakefw.boot(run.internal, run.firmware_dir(st))
     s = Session(run, st, "internal", boot, internal=run.internal)
     try:

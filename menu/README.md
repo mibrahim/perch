@@ -12,7 +12,7 @@ Needs clang and lld (`sudo apt install clang lld`). Freestanding aarch64, no lib
 * Where from: https://github.com/lvgl/lvgl, release v9.6.0, file lvgl-v9.6.0-lite.zip,
   SHA256 3cbb7ddbedeb1672ad04908afe8ae290561d625d9307ea6a875d3863dae348ae.
 * Kept: lvgl.h, lv_version.h, LICENCE.txt, COPYRIGHTS.md, include/ (public headers), src/ with
-  core, display, draw (software renderer, blend and convert), font (Montserrat 18, 24, 32, fmt_txt),
+  core, display, draw (software renderer, blend and convert), font (Montserrat 18, 24, 32, 48, fmt_txt),
   indev, layouts/flex, misc, stdlib (builtin malloc, string, sprintf), themes/default, tick, osal/none,
   image (decoder core and bin decoder), libs/rle (used by the bin decoder), logging, fs (lv_fs core),
   widgets label, button, image, and the debugging/ headers that lv_global.h and lv_init.c include.

@@ -17,7 +17,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
 
-**Status: in development, version 0.1.4.** First device: HP Chromebook 11a (MT8183). See
+**Status: in development, version 0.1.5.** First device: HP Chromebook 11a (MT8183). See
 [docs/PLAN.md](docs/PLAN.md); the feasibility tests on real hardware are in [docs/PHASE0.md](docs/PHASE0.md).
 `bin/perch build` makes `out/perch-kukui-chromebook.img`; `bin/perch test` and `python3 -m perch.v0test`
 boot it in QEMU. **The graphical menu, the self-install and the update have so far run only in QEMU, not on a
@@ -236,8 +236,9 @@ Installing to the disk from there is not tested yet.*
 ### 7. Use it
 
 After the install, the menu lists your system by name; its other kernels and recovery entries are under
-**More >**. Once a system is installed, Perch starts the last one you used after 5 seconds; press Esc or an
-arrow key to stop the countdown. **More... → Settings** chooses the default system and the countdown (or
+**More >**. Once a system is installed, Perch starts the last one you used after 5 seconds, counting down
+in large figures; any key or touch stops the countdown (Enter starts the highlighted entry at once). In the
+text menu, Esc and then Enter stop it. **More... → Settings** chooses the default system and the countdown (or
 turns it off).
 
 ### Undo: back to ChromeOS
