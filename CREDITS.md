@@ -24,7 +24,8 @@ release 6.18.34-stb-cbm+:
   years getting Linux onto ARM Chromebooks.
 
 Perch downloads the release from its GitHub page at build time and checks it against a pinned
-SHA256. Perch doesn't ship or change it, and Perch contains no code from imagebuilder.
+SHA256. The repository doesn't include the release. Built images carry the kernel unchanged, packed and
+signed for the firmware. Perch contains no code from imagebuilder.
 
 Thank you, hexdump0815.
 
