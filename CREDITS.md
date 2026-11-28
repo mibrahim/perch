@@ -6,6 +6,28 @@ and Perch would not exist without them. Thank you.
 Licenses and exact versions are in [NOTICE](NOTICE) and `out/perch-<board>.json`. This page says who
 did the work and what Perch uses it for.
 
+## hexdump0815
+
+Perch runs on the HP Chromebook 11a because of
+[hexdump0815](https://github.com/hexdump0815). These parts of every kukui image are taken unchanged
+from the [linux-mainline-mediatek-mt81xx-kernel](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)
+release 6.18.34-stb-cbm+:
+
+- **The kernel.** It's Linux 6.18 configured for MediaTek Chromebooks, with the display, eMMC, USB,
+  keyboard and kexec built in. At 26.7 MiB unpacked, it's small enough for the 11a's firmware.
+  Debian's stock arm64 kernels (36 MiB and more) are refused, so without this build Perch would not
+  start on this machine.
+- **Its modules and device trees.** Perch's own "minimal" device tree for the 11a is the kukui tree
+  from this release, with a few devices switched off.
+- **The knowledge behind them.** Before Perch, hexdump0815's
+  [imagebuilder](https://github.com/hexdump0815/imagebuilder) project and kernel builds had spent
+  years getting Linux onto ARM Chromebooks.
+
+Perch downloads the release from its GitHub page at build time and checks it against a pinned
+SHA256. Perch doesn't ship or change it, and Perch contains no code from imagebuilder.
+
+Thank you, hexdump0815.
+
 ## What runs on the Chromebook
 
 | Project | What Perch uses it for | License |
@@ -31,7 +53,8 @@ did the work and what Perch uses it for.
 
 ## Thanks
 
-- **hexdump0815**, for the kukui kernel and the long-running work on Linux for ARM Chromebooks.
+- **hexdump0815**, for the kukui kernel, its device trees and the long-running work on Linux for ARM
+  Chromebooks (see above).
 - Everyone who maintains the projects above.
 
 If we left out your project or got a detail wrong, please open an issue.
