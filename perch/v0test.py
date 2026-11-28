@@ -867,6 +867,8 @@ def stage_capture(run):
     saved = re.search(r"saved ([0-9.]+) s after its start", text)
     run.check(st, "it was rewritten for minutes",
               bool(saved) and float(saved.group(1)) > 90, saved.group(0) if saved else "no time")
+    run.check(st, "it went to the PERCH Perch started from, by that partition's PARTUUID",
+              "the PERCH partition Perch started from" in text and "perch.log=" in text)
     log_text = "".join(fat.read("perch/logs/" + x).decode("utf-8", "replace")
                        for x in fat.listdir("perch/logs") if x.startswith("boot-") and x.endswith(".log"))
     run.check(st, "Perch's log says where kexec put the segments", "segment[0]" in log_text)

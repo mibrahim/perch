@@ -365,10 +365,14 @@ class MenuTest(unittest.TestCase):
         body = ('log() { :; }; PERCH_BUNDLE="$T"; drive_of() { echo usb:sda; }\n'
                 'for f in "" g; do INITRD="$T/initrd"; GPTNAME=- ROOTP=sda KERNEL=/mnt/sda/install.a64/vmlinuz\n'
                 '  installer_additions "$f"; log_capture "$f"; echo "[$f] $(cat "$INITRD")"; done\n'
-                'INITRD=; log_capture g\n').replace("$T", self.tmp)
+                'INITRD=; log_capture g\n'
+                'STATE_DEV=sda2; partuuid() { echo abcd-12; }; INITRD="$T/initrd"; ARGS="--- quiet"; log_capture g\n'
+                'echo "$ARGS"\n').replace("$T", self.tmp)
         self.assertEqual(self.ash(body).splitlines(), [
             "[] IK", "log capture: the started system saves its kernel messages to PERCH for 3 minutes",
-            "[g] IKL", "log capture: not possible, Perch cannot add to this entry's initramfs"])
+            "[g] IKL", "log capture: not possible, Perch cannot add to this entry's initramfs",
+            "log capture: the started system saves its kernel messages to PERCH for 3 minutes",
+            "perch.log=abcd-12 --- quiet"])
 
     def test_only_the_iso_beside_the_running_perch_is_built_in(self):
         # started from the internal disk (here mmcblk0) with a Perch stick plugged in

@@ -17,7 +17,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 * Install the Linux of your choice from its normal USB installer.
 * Install Perch itself to the internal disk from the menu, so the USB stick is needed only once.
 
-**Status: in development, version 0.1.7.** First device: HP Chromebook 11a (MT8183). See
+**Status: in development, version 0.1.8.** First device: HP Chromebook 11a (MT8183). See
 [docs/PLAN.md](docs/PLAN.md); the feasibility tests on real hardware are in [docs/PHASE0.md](docs/PHASE0.md).
 `bin/perch build` makes `out/perch-kukui-chromebook.img`; `bin/perch test` and `python3 -m perch.v0test`
 boot it in QEMU. On the HP 11a, Install Perch, starting from the internal drive, updating, the built-in

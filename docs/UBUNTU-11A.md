@@ -19,8 +19,10 @@ Started by Perch, Ubuntu's server and desktop installers show nothing on the 11a
 
 In the text menu, the entry's number followed by `g` (for example `98g`) adds a small hook to the started
 system's initramfs. For 3 minutes it saves the kernel's messages every 5 seconds to
-`perch/logs/target-NNNN.dmesg` on every partition named `PERCH` (the stick's and the internal one's),
-mounting it only for the write, so a hard power-off keeps the last copy. It also makes Perch record in its
+`perch/logs/target-NNNN.dmesg` on the `PERCH` partition Perch started from (named to the hook by its
+PARTUUID, `perch.log=` on the command line); if that one has not appeared 30 seconds after another `PERCH`
+partition did, that other one is used. The file's second line says which and why. (Perch 0.1.7 writes to
+every `PERCH` partition.) The partition is mounted only for the write, so a hard power-off keeps the last copy. It also makes Perch record in its
 own log where `kexec` put the kernel, initramfs and device tree.
 
 Give it at least 5 minutes: in QEMU, loading Ubuntu with `g` took about 3.5 minutes longer than without

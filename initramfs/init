@@ -1030,6 +1030,9 @@ installer_additions() { # FLAGS
 log_capture() { # FLAGS
 	case "$1" in *g*) ;; *) return 0;; esac
 	if add_installer_overlay di-log.gz; then
+		# the hook writes to the PERCH partition Perch started from: it is told which one that is
+		_lc_id=""; [ -n "$STATE_DEV" ] && _lc_id=$(partuuid "$STATE_DEV")
+		case $_lc_id in ""|-) ;; *) ARGS="perch.log=$_lc_id $ARGS"; log "log capture: to /dev/$STATE_DEV, PARTUUID $_lc_id";; esac
 		out "log capture: the started system saves its kernel messages to PERCH for 3 minutes"
 	else
 		out "log capture: not possible, Perch cannot add to this entry's initramfs"

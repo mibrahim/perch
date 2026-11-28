@@ -13,8 +13,10 @@ import re
 import shutil
 import subprocess
 import sys
+import struct
 import tempfile
 import unittest
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -125,48 +127,93 @@ class InstallerOverlayTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.di_overlay("di-log.gz")
 
-    def test_log_loop_saves_to_perch_partitions_only(self):
-        """The loop with a stand-in BusyBox: it mounts what is named PERCH, writes a numbered file, unmounts."""
+    def run_log_loop(self, want, disks, rounds=4, appear=None):
+        """The capture loop with a stand-in BusyBox over fake disks. disks: {disk: (partition number, GUID)} of
+        one PERCH partition each; want: the PARTUUID on the command line or None. Returns {partition: its log
+        names}, the mounted devices in order, and the newest log's text per partition."""
         loop = os.path.join(build.REPO, "initramfs", "target-log", "loop")
-        with tempfile.TemporaryDirectory() as d:
-            disk = os.path.join(d, "disk")
-            os.makedirs(os.path.join(disk, "perch", "logs"))
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        sysd, dev, state = (os.path.join(d, x) for x in ("sys", "dev", "state"))
+        for x in (sysd, dev, state, os.path.join(d, "class")):
+            os.makedirs(x)
+        parts = {}
+        for disk, (num, guid) in disks.items():
+            name = "%s%d" % (disk, num)
+            parts[name] = os.path.join(d, "fs-" + name)
+            os.makedirs(os.path.join(parts[name], "perch", "logs"))
             for n in range(1, 13):
-                open(os.path.join(disk, "perch", "logs", "target-%04d.dmesg" % n), "w").close()
-            sysd = os.path.join(d, "sys")
-            for name, label in (("sda2", "PERCH"), ("sda3", "ROOT")):
-                os.makedirs(os.path.join(sysd, name))
-                with open(os.path.join(sysd, name, "uevent"), "w") as f:
-                    f.write("PARTNAME=%s\n" % label)
-            box = os.path.join(d, "busybox")
-            with open(box, "w") as f:
-                f.write('#!/bin/sh\ncmd=$1; shift\ncase $cmd in\n'
-                        'mount) echo "mount $*" >> "%(d)s/calls"; rm -rf "%(d)s/mnt"; cp -r "%(d)s/disk" "%(d)s/mnt";;\n'
-                        'umount) echo "umount $*" >> "%(d)s/calls"; rm -rf "%(d)s/disk"; mv "%(d)s/mnt" "%(d)s/disk";;\n'
-                        'dmesg) echo "[ 1.0] hello from the kernel";;\n'
-                        'sleep) :;;\n*) exec "$cmd" "$@";;\nesac\n' % {"d": d})
-            os.chmod(box, 0o755)
-            with open(loop) as f:
-                text = f.read()
-            for old, new in (("B=/bin/busybox", "B=" + box), ("/mnt", d + "/mnt"), ("/sys/class/block", sysd),
-                             ('"/num-$2"', '"%s/num-$2"' % d), ('"/told-$2"', '"%s/told-$2"' % d),
-                             ('[ -b "/dev/$d" ]', "true"), ("/dev/kmsg", d + "/kmsg"),
-                             ('cat /proc/uptime', 'echo 7'), ('$B cat /proc/cmdline', 'echo cmdline')):
-                text = text.replace(old, new)
-            script = os.path.join(d, "loop")
-            with open(script, "w") as f:
-                f.write(text)
-            subprocess.run(["sh", script], env=dict(os.environ, ROUNDS="3"), check=True, timeout=60)
-            logs = sorted(os.listdir(os.path.join(disk, "perch", "logs")))
-            self.assertEqual(logs[-1], "target-0013.dmesg")   # one file for this start, rewritten each round
-            self.assertEqual(logs[0], "target-0004.dmesg")    # the ten newest stay
-            with open(os.path.join(disk, "perch", "logs", "target-0013.dmesg")) as f:
-                self.assertIn("hello from the kernel", f.read())
-            with open(os.path.join(d, "calls")) as f:
-                calls = f.read().splitlines()
-            self.assertEqual(len([c for c in calls if c.startswith("mount ")]), 3)
-            self.assertEqual(len([c for c in calls if c.startswith("umount ")]), 3)
-            self.assertTrue(all("/dev/sda2" in c for c in calls if c.startswith("mount ")), calls)
+                open(os.path.join(parts[name], "perch", "logs", "target-%04d.dmesg" % n), "w").close()
+            real = os.path.join(d, "devices", disk, name)
+            os.makedirs(real)
+            with open(os.path.join(real, "uevent"), "w") as f:
+                f.write("PARTNAME=PERCH\n")
+            with open(os.path.join(real, "partition"), "w") as f:
+                f.write("%d\n" % num)
+            os.symlink(real, os.path.join(sysd, name))
+            open(os.path.join(dev, name), "w").close()
+            table = bytearray(64 * 512)  # a GPT: the header at LBA 1, entries of 128 bytes from LBA 2
+            struct.pack_into("<QII", table, 512 + 72, 2, 128, 128)
+            table[1024 + (num - 1) * 128 + 16:1024 + (num - 1) * 128 + 32] = uuid.UUID(guid).bytes_le
+            with open(os.path.join(dev, disk), "wb") as f:
+                f.write(table)
+        cmdline = os.path.join(d, "cmdline")
+        with open(cmdline, "w") as f:
+            f.write(("perch.log=%s " % want if want else "") + "--- quiet\n")
+        box = os.path.join(d, "busybox")
+        # the other applets are the real ones of the BusyBox that goes into the capture, where it runs here
+        real = os.path.join(build.REPO, "build", "pkgs", "busybox-static", "usr", "bin", "busybox")
+        try:
+            applet = real if subprocess.run([real, "true"], timeout=60).returncode == 0 else ""
+        except OSError:
+            applet = ""
+        with open(box, "w") as f:
+            f.write('#!/bin/sh\ncmd=$1; shift\ncase $cmd in\n'
+                    'mount) for a; do case $a in %(dev)s/*) p=${a##*/};; esac; done; echo "$p" >> "%(d)s/calls"; '
+                    'echo "$p" > "%(d)s/current"; rm -rf "%(d)s/mnt"; cp -r "%(d)s/fs-$p" "%(d)s/mnt";;\n'
+                    'umount) p=$(cat "%(d)s/current"); rm -rf "%(d)s/fs-$p"; mv "%(d)s/mnt" "%(d)s/fs-$p";;\n'
+                    'dmesg) echo "[ 1.0] hello from the kernel";;\n'
+                    'cut) echo 7;;\nsleep) :;;\n*) exec %(applet)s "$cmd" "$@";;\nesac\n'
+                    % {"d": d, "dev": dev, "applet": applet})
+        os.chmod(box, 0o755)
+        env = dict(os.environ, B=box, SYS=sysd, DEVDIR=dev, MNT=d + "/mnt", STATE=state, CMDLINE=cmdline,
+                   KMSG=d + "/kmsg", BLOCKTEST="-f", WAIT="2", ROUNDS=str(rounds), PAUSE="0")
+        subprocess.run(["sh", loop], env=env, check=True, timeout=60)
+        logs = {n: sorted(os.listdir(os.path.join(p, "perch", "logs"))) for n, p in parts.items()}
+        calls = []
+        if os.path.exists(d + "/calls"):
+            with open(d + "/calls") as f:
+                calls = f.read().split()
+        texts = {}
+        for n, p in parts.items():
+            with open(os.path.join(p, "perch", "logs", logs[n][-1])) as f:
+                texts[n] = f.read()
+        return logs, calls, texts
+
+    STICK = "11111111-2222-3333-4444-555566667777"
+    EMMC = "aaaaaaaa-bbbb-cccc-dddd-eeeeffff0000"
+
+    def test_log_loop_writes_only_to_the_perch_it_was_told(self):
+        disks = {"mmcblk0p": (3, self.EMMC), "sda": (2, self.STICK)}
+        logs, calls, texts = self.run_log_loop(self.STICK.upper(), disks)
+        self.assertEqual(calls, ["sda2"] * 4)
+        self.assertEqual(logs["sda2"][-1], "target-0013.dmesg")  # one file for this start, rewritten each round
+        self.assertEqual(logs["sda2"][0], "target-0004.dmesg")   # the ten newest stay
+        self.assertEqual(len(logs["mmcblk0p3"]), 12)             # the other disk's Perch is not touched
+        self.assertIn("written to sda2, the PERCH partition Perch started from", texts["sda2"])
+        self.assertIn("hello from the kernel", texts["sda2"])
+
+    def test_log_loop_falls_back_when_the_named_partition_does_not_appear(self):
+        logs, calls, texts = self.run_log_loop("00000000-0000-0000-0000-000000000000",
+                                               {"mmcblk0p": (3, self.EMMC), "sda": (2, self.STICK)}, rounds=5)
+        self.assertEqual(calls, ["mmcblk0p3"] * 3)  # two rounds of waiting, then the first one
+        self.assertIn("another PERCH partition", texts["mmcblk0p3"])
+        self.assertEqual(len(logs["sda2"]), 12)
+
+    def test_log_loop_without_a_named_partition_uses_the_first(self):
+        _logs, calls, texts = self.run_log_loop(None, {"sda": (2, self.STICK), "sdb": (2, self.EMMC)}, rounds=2)
+        self.assertEqual(calls, ["sda2"] * 2)
+        self.assertIn("Perch named none", texts["sda2"])
 
     def test_media_helper_leaves_usb_drives_to_the_installer(self):
         helper = os.path.join(build.REPO, "initramfs", "debian-installer", "perch-media")

@@ -2,46 +2,93 @@
 # Copyright 2026 The Perch Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Every 5 seconds for 3 minutes: the kernel's messages to perch/logs/target-NNNN.dmesg on every partition
-# named PERCH. Each time the partition is mounted, written, synced and unmounted, so a hard power-off keeps
-# the last copy. Nothing else is mounted for writing or written to.
-B=/bin/busybox
+# Every 5 seconds for 3 minutes: the kernel's messages to perch/logs/target-NNNN.dmesg on one partition
+# named PERCH: the one Perch started from (its PARTUUID is the word perch.log= of the command line). If that
+# one has not appeared WAIT rounds after another PERCH partition did, the first other one is used until it
+# does. Each time the partition is mounted, written, synced and unmounted, so a hard power-off keeps the
+# last copy. Nothing else is mounted for writing or written to.
+# The variables in capitals are set only by tests.
+B=${B:-/bin/busybox}
+SYS=${SYS:-/sys/class/block}
+DEVDIR=${DEVDIR:-/dev}
+MNT=${MNT:-/mnt}
+STATE=${STATE:-}
+CMDLINE=${CMDLINE:-/proc/cmdline}
+KMSG=${KMSG:-/dev/kmsg}
+BLOCKTEST=${BLOCKTEST:--b}
+WAIT=${WAIT:-6}
 KEEP=10
 
-save_to() { # DEVICE NAME
-	$B mount -t vfat -o rw,noatime "$1" /mnt 2>/dev/null || return 0
-	if [ -d /mnt/perch ]; then
-		$B mkdir -p /mnt/perch/logs
-		n=$($B cat "/num-$2" 2>/dev/null)
+number_at() { # DISK OFFSET: the little-endian 32-bit number there
+	$B dd if="$DEVDIR/$1" bs=1 skip="$2" count=4 2>/dev/null | $B od -An -tu4 | $B tr -d ' \n'
+}
+
+part_uuid() { # NAME: the partition's GPT GUID, from sysfs where the kernel says it, else from the disk's table
+	u=$($B sed -n 's/^PARTUUID=//p' "$SYS/$1/uevent")
+	if [ -z "$u" ]; then
+		p=$($B readlink -f "$SYS/$1"); disk=${p%/*}; disk=${disk##*/}
+		n=$($B cat "$SYS/$1/partition" 2>/dev/null)
+		bs=$($B cat "$SYS/$disk/queue/logical_block_size" 2>/dev/null); bs=${bs:-512}
+		table=$(number_at "$disk" $((bs + 72))); size=$(number_at "$disk" $((bs + 84)))
+		[ -n "$n" ] && [ -n "$table" ] && [ -n "$size" ] || return 1
+		set -- $($B dd if="$DEVDIR/$disk" bs=1 skip=$((table * bs + (n - 1) * size + 16)) count=16 2>/dev/null |
+			$B od -An -v -tx1)
+		[ $# = 16 ] || return 1
+		u="$4$3$2$1-$6$5-$8$7-$9${10}-${11}${12}${13}${14}${15}${16}"
+	fi
+	echo "$u" | $B tr A-F a-f
+}
+
+save_to() { # NAME WHY: to partition NAME, chosen for the reason WHY
+	$B mount -t vfat -o rw,noatime "$DEVDIR/$1" "$MNT" 2>/dev/null || return 0
+	if [ -d "$MNT/perch" ]; then
+		$B mkdir -p "$MNT/perch/logs"
+		n=$($B cat "$STATE/num-$1" 2>/dev/null)
 		if [ -z "$n" ]; then # the first time: one above the highest number there
-			n=$($B ls /mnt/perch/logs | $B sed -n 's/^target-0*\([0-9][0-9]*\)\.dmesg$/\1/p' | $B sort -n | $B tail -n 1)
+			n=$($B ls "$MNT/perch/logs" | $B sed -n 's/^target-0*\([0-9][0-9]*\)\.dmesg$/\1/p' | $B sort -n | $B tail -n 1)
 			n=$(( ${n:-0} + 1 ))
-			echo $n > "/num-$2"
+			echo $n > "$STATE/num-$1"
 		fi
-		f=/mnt/perch/logs/target-$($B printf %04d $n).dmesg
+		f=$MNT/perch/logs/target-$($B printf %04d $n).dmesg
 		{
 			echo "perch: kernel messages of the system Perch started, saved $($B cut -d' ' -f1 /proc/uptime) s after its start"
-			$B cat /proc/cmdline
+			echo "perch: written to $1, $2"
+			$B cat "$CMDLINE"
 			$B dmesg
 		} > "$f.tmp" 2>/dev/null && $B mv "$f.tmp" "$f"
-		for old in /mnt/perch/logs/target-*.dmesg; do
+		for old in "$MNT"/perch/logs/target-*.dmesg; do
 			m=${old##*/target-}; m=${m%.dmesg}
 			case $m in ""|*[!0-9]*) continue;; esac
 			[ "$m" -gt $((n - KEEP)) ] || $B rm -f "$old"
 		done
 		$B sync
-		[ -e "/told-$2" ] || { echo "perch: saving kernel messages to $2 ($f)" > /dev/kmsg; : > "/told-$2"; }
+		[ -e "$STATE/told-$1" ] || { echo "perch: saving kernel messages to $1 (${f##*/}), $2" > "$KMSG"; : > "$STATE/told-$1"; }
 	fi
-	$B umount /mnt || { $B sleep 1; $B umount /mnt; }
+	$B umount "$MNT" || { $B sleep 1; $B umount "$MNT"; }
 }
 
-round=0
+want=
+for w in $($B cat "$CMDLINE"); do case $w in perch.log=*) want=${w#perch.log=};; esac; done
+want=$(echo "$want" | $B tr A-F a-f)
+
+round=0; missed=0
 while [ $round -lt ${ROUNDS:-36} ]; do
-	for u in /sys/class/block/*/uevent; do
+	own=; other=
+	for u in "$SYS"/*/uevent; do
 		$B grep -qx 'PARTNAME=PERCH' "$u" 2>/dev/null || continue
 		d=${u%/uevent}; d=${d##*/}
-		[ -b "/dev/$d" ] && save_to "/dev/$d" "$d"
+		[ $BLOCKTEST "$DEVDIR/$d" ] || continue
+		if [ -n "$want" ] && [ "$(part_uuid "$d")" = "$want" ]; then own=$d; break; fi
+		[ -n "$other" ] || other=$d
 	done
+	if [ -n "$own" ]; then
+		save_to "$own" "the PERCH partition Perch started from"
+	elif [ -n "$other" ]; then
+		if [ -z "$want" ]; then save_to "$other" "the first PERCH partition (Perch named none)"
+		elif [ $missed -ge $WAIT ]; then save_to "$other" "another PERCH partition: $want, which Perch started from, has not appeared"
+		else missed=$((missed + 1))
+		fi
+	fi
 	round=$((round + 1))
 	$B sleep ${PAUSE:-5}
 done
