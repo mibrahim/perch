@@ -29,8 +29,12 @@ def check_version(version):
     return version
 
 
-def bundle_name(version):
-    return "tools-" + check_version(version)
+def bundle_name(version, build=None):
+    """tools-<version>, with ".b<build>" (8 hex digits) when the build is told apart from others of the
+    version, so that both can be on one PERCH partition."""
+    if build is not None and not re.fullmatch(r"[0-9a-f]{8}", build):
+        raise BundleError("build %r is not 8 hex digits" % build)
+    return "tools-" + check_version(version) + (".b" + build if build else "")
 
 
 def sha256_file(path):
@@ -100,14 +104,14 @@ def check_partition(root):
         raise BundleError("perch/current is not text")
     if not name or "\n" in name:
         raise BundleError("perch/current is empty")
-    if not re.fullmatch(r"tools-[0-9]+(\.[0-9]+)*", name):
+    if not re.fullmatch(r"tools-[0-9]+(\.[0-9]+)*(\.b[0-9a-f]{8})?", name):
         raise BundleError("perch/current names %r, not a bundle" % name)
     man_path = os.path.join(pdir, name + ".manifest")
     if not os.path.exists(man_path):
         raise BundleError("manifest %s.manifest is missing" % name)
     with open(man_path, "rb") as f:
         man = parse_manifest(f.read())
-    if name != bundle_name(man["version"]):
+    if re.sub(r"\.b[0-9a-f]{8}$", "", name) != bundle_name(man["version"]):
         raise BundleError("manifest version %s does not match %s" % (man["version"], name))
     names = [n for _s, n in man["files"]]
     if name + ".sqfs" not in names:
@@ -144,7 +148,7 @@ def _stage(staging, tree, version):
     return entries
 
 
-def make_bundle(work, version, tree, epoch=None):
+def make_bundle(work, version, tree, epoch=None, build=None):
     """Build the bundle in work/ and return {"name", "version", "sqfs", "manifest", "current",
     "partition_files": {path on PERCH: local file}, "contents": {bundle path: sha256}}.
 
@@ -156,7 +160,7 @@ def make_bundle(work, version, tree, epoch=None):
         raise BundleError("mksquashfs is missing: sudo apt install squashfs-tools")
     if epoch is None:
         epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0")
-    name = bundle_name(version)
+    name = bundle_name(version, build)
     os.makedirs(work, exist_ok=True)
     staging = os.path.join(work, "bundle-tree")
     entries = _stage(staging, tree, version)

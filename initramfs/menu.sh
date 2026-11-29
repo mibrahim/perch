@@ -178,7 +178,8 @@ offer_set() {
 	set -- $(install_offer 2>/dev/null)
 	case $1 in
 	install) OFFER_KIND=install; OFFER_LABEL="Install Perch to this Chromebook";;
-	update) OFFER_KIND=update; OFFER_LABEL="Update Perch on this Chromebook ($2 -> $3)";;
+	update) OFFER_KIND=update; OFFER_LABEL="Update Perch on this Chromebook ($2 -> $3)"
+		[ "$2" != "$3" ] || OFFER_LABEL="Update Perch on this Chromebook ($3, another build)";;
 	repair) OFFER_KIND=repair; OFFER_LABEL="Repair Perch on this Chromebook";;
 	reinstall) OFFER_KIND=reinstall; OFFER_LABEL="Reinstall Perch (erases the internal disk)";;
 	esac

@@ -485,14 +485,26 @@ class MenuWalker(unittest.TestCase):
         self.assertEqual(con.sent[-2:], ["m", "p"])
 
 
+class HandoverChoice(unittest.TestCase):
+    PAGE = ("  == Install Debian 13 ==\r\n  1) Install\r\n  2) Graphical install\r\n  m1) Advanced options >\r\n"
+            "  47) Install with speech synthesis\r\n  0) back\r\nChoose: ")
+
+    def test_the_text_installer_is_chosen(self):
+        entries = [(e.group(1), e.group(2)) for e in qemutest.MENU_ENTRY.finditer(self.PAGE)]
+        self.assertEqual(v0test.find_entry(entries, v0test.TEXT_INSTALLER), ("1", "Install"))
+        self.assertEqual(v0test.find_entry([("5", "Install  [Debian 13.8.0 arm64 n on sda3]")],
+                                           v0test.TEXT_INSTALLER)[0], "5")
+
+
 class CoreTier(Tmp):
     def test_parts_are_the_unit_tests_and_the_core_stages(self):
         parts = v0test.core_parts("/img", "/work")
-        self.assertEqual([n for n, _c in parts], ["unit tests", "usb", "install+internal"])
+        self.assertEqual([n for n, _c in parts], ["unit tests", "usb", "handover", "install+internal"])
         self.assertIn("discover", parts[0][1])
-        self.assertEqual(parts[2][1][-4:], ["--stage", "install", "--stage", "internal"])
+        self.assertEqual(parts[2][1][-2:], ["--stage", "handover"])
+        self.assertEqual(parts[3][1][-4:], ["--stage", "install", "--stage", "internal"])
         works = [c[c.index("--work-dir") + 1] for _n, c in parts[1:]]
-        self.assertEqual(len(set(works)), 2, "each group has disks of its own")
+        self.assertEqual(len(set(works)), 3, "each group has disks of its own")
 
     def test_a_failed_part_fails_the_run_and_the_others_still_report(self):
         ok = [sys.executable, "-c", "print('3 of 3 checks passed')"]

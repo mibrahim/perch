@@ -13,15 +13,23 @@ import subprocess
 import uuid
 import zlib
 
+from . import __version__
+
 DEVKEYS = "/usr/share/vboot/devkeys"
 CROS_KERNEL_GUID = "FE3A2A5D-4F32-41A7-B725-ACCC3285A309"
 BASIC_DATA_GUID = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 SECTOR = 512
 
 def image_name(flavour, ext, tag=None):
-    """File names under out/: the chromebook kernel is made for the kukui boards only; tag marks
-    an image that also carries an installer ISO."""
-    stem = "perch-kukui-chromebook" if flavour == "chromebook" else "perch-arm64-" + flavour
+    """File names under out/. Perch's own kernel makes the images that are released: one for every
+    arm64 Chromebook, named after the Perch version. The chromebook kernel is made for the kukui
+    boards only. tag marks a variant, such as the small "lite" image."""
+    if flavour == "perch":
+        stem = "perch-%s-arm64" % os.environ.get("PERCH_VERSION", __version__)
+    elif flavour == "chromebook":
+        stem = "perch-kukui-chromebook"
+    else:
+        stem = "perch-arm64-" + flavour
     return "%s%s.%s" % (stem, "-" + tag if tag else "", ext)
 
 

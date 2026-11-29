@@ -5,6 +5,7 @@
 import fnmatch
 import glob
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -35,21 +36,28 @@ BINARIES = [
 # packages that hold the shared libraries those binaries need (their Depends are followed too)
 LIB_PACKAGES = ["libc6", "libblkid1", "liblz4-1", "libxxhash0", "libuuid1", "libzstd1", "liblzma5", "libfdt1", "libyaml-0-2", "zlib1g", "kexec-tools"]
 
+# Perch's own kernel: Linux must not switch off clocks, power domains or
+# supplies it knows no user of, so that whatever the firmware left running keeps running. The Qualcomm
+# display driver is told to leave the GPU alone. The kernel messages are saved to PERCH without a key
+# press, so that a black screen can be examined elsewhere.
+OWN_CMDLINE = ("console=tty1 perch.kpart=%U regulator_ignore_unused clk_ignore_unused pd_ignore_unused "
+               "msm.skip_gpu=1 msm.separate_gpu_kms=1 perch.autolog=5,20,60")
 # The chromebook kernel gets the command line that was seen to boot on the HP 11a. Perch only passes the
 # machine on, so it must not switch off regulators it has no driver using (the kernel does that after about
 # 30 s, and the next kernel would find them off): regulator_ignore_unused.
-KERNEL_CMDLINE = {"chromebook": "console=tty1 perch.kpart=%U regulator_ignore_unused"}
+KERNEL_CMDLINE = {"chromebook": "console=tty1 perch.kpart=%U regulator_ignore_unused",
+                  "perch": OWN_CMDLINE}
 DEFAULT_CMDLINE = "console=ttyS0,115200n8 console=tty1 perch.kpart=%U regulator_ignore_unused"
 
 # boards under test: their unchanged tree travels in the initramfs (etc/perch/trees/stock, menu letter "o")
-TEST_TREES = {"kukui": ("mt8183-kukui-jacuzzi-kappa.dtb",)}
+TEST_TREES = {board: ("mt8183-kukui-jacuzzi-kappa.dtb",) for board in ("kukui", "chromebooks")}
 
 KERN_MIB = 64     # kernel partition size
 PERCH_MIB = 128   # FAT32 PERCH partition: bundle, logs, settings
 # the "lite" image, for a small stick kept for rescue and updates: smaller partitions (FAT16 PERCH), no ISO
 LITE_KERN_MIB, LITE_PERCH_MIB = 32, 16
 # files of initramfs/ that are also in the bundle's lib/ (and in the initramfs's lib/perch/)
-LIB_SCRIPTS = ("grub.awk", "dtb.sh", "perchfs.sh", "menu.sh", "gui.sh", "selfinstall.sh")
+LIB_SCRIPTS = ("grub.awk", "dtb.sh", "perchfs.sh", "menu.sh", "gui.sh", "selfinstall.sh", "autolog.sh")
 
 
 def perch_version():
@@ -64,7 +72,7 @@ def perch_version():
 
 
 def parse_conf(path):
-    out = {"dtb": [], "exclude": [], "add": [], "kernel": [], "max-kernel-mib": []}
+    out = {"dtb": [], "exclude": [], "add": [], "kernel": [], "max-kernel-mib": [], "dtb-rules": []}
     with open(path) as f:
         for line in f:
             line = line.split("#", 1)[0].strip()
@@ -112,9 +120,17 @@ def default_kernel(board):
 
 def standard_dtb(board, flavour):
     """The device tree variant a build gets when none is named: "minimal" for the board's default
-    kernel when the board has a minimal tree (initramfs/dtb/<board>-minimal.conf), else "stock"."""
-    minimal = os.path.join(REPO, "initramfs", "dtb", board + "-minimal.conf")
-    return "minimal" if flavour == default_kernel(board) and os.path.exists(minimal) else "stock"
+    kernel and Perch's own when the board has rules for a minimal tree (dtb_rules), else "stock"."""
+    ours = flavour == default_kernel(board) or flavour in kernel.OWN_FLAVOURS
+    return "minimal" if ours and os.path.exists(dtb_rules(board, "minimal")) else "stock"
+
+
+def dtb_rules(board, variant):
+    """The rules file of a device tree variant (which need not exist): initramfs/dtb/<board>-<variant>.conf,
+    or the one the board's conf names ("dtb-rules"), for a board that shares another's."""
+    shared = board_conf(board)["dtb-rules"]
+    name = shared[0] if shared and variant == "minimal" else "%s-%s" % (board, variant)
+    return os.path.join(REPO, "initramfs", "dtb", name + ".conf")
 
 
 def dtb_tag(variant, standard):
@@ -204,7 +220,25 @@ def di_overlay(name, busybox=None):
     return gzip.compress(ov.to_cpio(), 9, mtime=0)
 
 
-def make_perch_partition(work, version, trees, kexec, busybox, epoch, log=log, size_mib=PERCH_MIB):
+def build_id(parts):
+    """8 hex digits that stand for what a build is made of: parts is a list of bytes or file paths.
+    PERCH_BUILD overrides it (tests make a second build of the same sources)."""
+    forced = os.environ.get("PERCH_BUILD")
+    if forced:
+        if not re.fullmatch(r"[0-9a-f]{8}", forced):
+            raise SystemExit("PERCH_BUILD: %r is not 8 hex digits" % forced)
+        return forced
+    h = hashlib.sha256()
+    for part in parts:
+        if not isinstance(part, bytes):
+            with open(part, "rb") as f:
+                part = f.read()
+        h.update(b"%d:" % len(part))
+        h.update(part)
+    return h.hexdigest()[:8]
+
+
+def make_perch_partition(work, version, trees, kexec, busybox, epoch, log=log, size_mib=PERCH_MIB, build=None):
     """The PERCH partition (FAT32, design sections 2 and 3) as a file in work: the bundle (perch.sh,
     lib/, sbin/kexec, bin/perch-gui when built, the device trees, graphics) and an empty perch/logs/.
     Returns (path, bundle info)."""
@@ -232,7 +266,7 @@ def make_perch_partition(work, version, trees, kexec, busybox, epoch, log=log, s
     tree["graphics/lowres.rgba"] = lowres
     tree["graphics/bw-square-1bit-small.png"] = os.path.join(REPO, "graphics", "bw-square-1bit-small.png")
     try:
-        bun = bundle.make_bundle(os.path.join(work, "bundle"), version, tree, epoch=epoch)
+        bun = bundle.make_bundle(os.path.join(work, "bundle"), version, tree, epoch=epoch, build=build)
     except bundle.BundleError as e:
         raise SystemExit("bundle: %s" % e)
     files = dict(bun["partition_files"])
@@ -243,7 +277,7 @@ def make_perch_partition(work, version, trees, kexec, busybox, epoch, log=log, s
     return path, bun
 
 
-def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", refresh=False,
+def build(board="chromebooks", flavour=None, out_dir=None, kernel_compression="lz4", refresh=False,
           cmdline_extra="", allow_large=False, iso=None, no_iso=False, dtb_variant=None, lite=False):
     t0 = time.time()
     version = perch_version()
@@ -273,7 +307,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
         except debiso.IsoError as e:
             raise SystemExit(str(e))
     if dtb_variant != "stock":
-        rules_file = os.path.join(REPO, "initramfs", "dtb", "%s-%s.conf" % (board, dtb_variant))
+        rules_file = dtb_rules(board, dtb_variant)
         if not os.path.exists(rules_file):
             raise SystemExit("no device tree variant %r for %s (no %s)" % (dtb_variant, board, rules_file))
         if not shutil.which("fdtput"):
@@ -382,8 +416,6 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
             continue
         with open(p, "rb") as f:
             ir.file("lib/perch/" + name, f.read())
-    label = board if dtb_variant == "stock" else "%s, %s device tree" % (board, dtb_variant)
-    ir.file("etc/perch-release", ("%s (%s)\n" % (version, label)).encode())
 
     # other device trees Perch can hand to the next kernel (menu letters "o" and "t"): the unchanged
     # trees of the test boards, and Debian stable's tree of every device tree of this build
@@ -462,6 +494,23 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
         todo += elf.needed(data)
     log("binaries: %s; libraries: %s" % (", ".join(b[2] for b in BINARIES), ", ".join(sorted(done))))
 
+    # this build's identity, from everything it is made of: it names the bundle, and tells two builds of one
+    # version apart
+    cmdline = KERNEL_CMDLINE.get(flavour, DEFAULT_CMDLINE) + (" " + cmdline_extra if cmdline_extra else "")
+    from . import gui
+    gui_bin = gui.build(os.path.join(REPO, "build", "gui", "perch-gui"), log=log)
+    ident = build_id([ir.to_cpio(), ("%s %s %s" % (version, board, cmdline)).encode(), kimage, gui_bin,
+                      di_overlay("di-log.gz", bin_data["bin/busybox"])]
+                     + [os.path.join(REPO, "graphics", n) for n in
+                        ("16_9.png", "lowres.png", "bw-square-1bit-small.png")]
+                     + dtbs + [bundle_trees[n] for n in sorted(bundle_trees)])
+    label = "%s, build %s" % (board, ident)
+    if dtb_variant != "stock":
+        label += ", %s device tree" % dtb_variant
+    ir.file("etc/perch-release", ("%s (%s)\n" % (version, label)).encode())
+    ir.file("etc/perch-bundle", (bundle.bundle_name(version, ident) + "\n").encode())
+    log("build %s of Perch %s" % (ident, version))
+
     raw = ir.to_cpio()
     initrd = os.path.join(work, "initramfs.cpio.xz")
     with open(initrd, "wb") as f:
@@ -476,7 +525,6 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
                     "Perch %s (%s) kernel %s" % (version, board, kver))
     itb = image.make_fit(its, os.path.join(work, "perch.itb"))
     kpart = os.path.join(out_dir, image.image_name(flavour, "kpart", tag))
-    cmdline = KERNEL_CMDLINE.get(flavour, DEFAULT_CMDLINE) + (" " + cmdline_extra if cmdline_extra else "")
     image.make_kpart(itb, cmdline, kpart, work)
     ok, text = image.verify_kpart(kpart)
     if not ok:
@@ -489,7 +537,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
     # ---- PERCH partition, installer ISO and GPT image (design section 1)
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0")
     perch_img, bun = make_perch_partition(work, version, bundle_trees, bin_data["sbin/kexec"],
-                                          bin_data["bin/busybox"], epoch, size_mib=perch_mib)
+                                          bin_data["bin/busybox"], epoch, size_mib=perch_mib, build=ident)
     img = os.path.join(out_dir, image.image_name(flavour, "img", tag))
     s0 = 2048
     kern_s, perch_s = kern_mib * 2048, perch_mib * 2048
@@ -535,6 +583,7 @@ def build(board="kukui", flavour=None, out_dir=None, kernel_compression="lz4", r
         "standard_dtb": standard, "bundled_debian_dtbs": bundled, "debian_dtb_packages": debian_pkgs,
     }
     info["version"] = version
+    info["build"] = ident
     info["bundle"] = {"name": bun["name"], "version": bun["version"], "sqfs_bytes": bun["sqfs_bytes"],
                       "sqfs_sha256": bun["sqfs_sha256"], "files": bun["contents"]}
     info["iso"] = iso_info

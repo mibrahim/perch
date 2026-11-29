@@ -163,6 +163,26 @@ int ps_fb_open(struct ps_fb *fb) {
 	return 0;
 }
 
+int ps_fb_info(const char *path, struct ps_fb_info *out) {
+	struct fb_var vi; struct fb_fix fi;
+	int fd = ps_open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	long bad = ps_ioctl(fd, 0x4600 /* FBIOGET_VSCREENINFO */, &vi) < 0 ||
+	           ps_ioctl(fd, 0x4602 /* FBIOGET_FSCREENINFO */, &fi) < 0;
+	ps_close(fd);
+	if (bad) return -2;
+	for (int i = 0; i < 16; i++) out->id[i] = fi.id[i];
+	out->id[16] = 0;
+	out->xres = vi.xres; out->yres = vi.yres; out->xvirtual = vi.xres_virtual; out->yvirtual = vi.yres_virtual;
+	out->xoffset = vi.xoffset; out->yoffset = vi.yoffset; out->bpp = vi.bpp; out->grayscale = vi.grayscale;
+	out->line = fi.line_length; out->smem_len = fi.smem_len; out->visual = fi.visual;
+	const struct fb_bitfield *f[4] = { &vi.red, &vi.green, &vi.blue, &vi.transp };
+	for (int i = 0; i < 4; i++) { out->bits[i][0] = f[i]->offset; out->bits[i][1] = f[i]->length; }
+	/* the words after transp: nonstd, activate, height, width, ..., rotate is the fifteenth */
+	out->mm_h = vi.rest[2]; out->mm_w = vi.rest[3]; out->rotate = vi.rest[14];
+	return 0;
+}
+
 void ps_fb_push(const struct ps_fb *fb, uint32_t y1, uint32_t y2) {
 	if (y2 >= fb->h) y2 = fb->h - 1;
 	if (y1 > y2) return;

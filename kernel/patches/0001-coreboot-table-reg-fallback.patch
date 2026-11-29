@@ -1,0 +1,114 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+firmware: coreboot table: use "reg" as written when it cannot be translated
+
+A change to the Linux kernel, so under the kernel's licence (GPL-2.0-only),
+unlike Perch's own files.
+
+On the HP Chromebook 11a every boot of a 6.18 kernel logs
+"coreboot_table firmware:coreboot: probe with driver coreboot_table failed
+with error -22" (designdocs/hw-logs/). Without the table there is no firmware
+framebuffer (kernel flavour perch-fb) and no /sys/firmware/log. The device's
+name shows that its address was not translated. The cause in the firmware's
+tree is not known yet; this falls back to the "reg" value as written, and logs
+what the node holds.
+
+--- a/drivers/firmware/google/coreboot_table.c
++++ b/drivers/firmware/google/coreboot_table.c
+@@ -14,9 +14,11 @@
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/memblock.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ 
+ #include "coreboot_table.h"
+@@ -149,9 +151,47 @@
+ 	return 0;
+ }
+ 
++/*
++ * Perch: on some firmware the "reg" of /firmware/coreboot gives no resource,
++ * because the address cannot be translated through its parents. The table's
++ * address is a physical one, so take the first pair as it is written, if it
++ * lies in or just above DRAM (anywhere else a read could stop the machine),
++ * and say what the node holds either way.
++ */
++static int coreboot_table_raw_reg(struct device *dev, phys_addr_t *start,
++				  resource_size_t *len)
++{
++	struct device_node *np = dev->of_node;
++	const __be32 *reg;
++	int bytes = 0, na, ns;
++
++	if (!np)
++		return -EINVAL;
++	reg = of_get_property(np, "reg", &bytes);
++	na = of_n_addr_cells(np);
++	ns = of_n_size_cells(np);
++	if (!reg || na < 1 || na > 2 || ns < 1 || ns > 2 || bytes < (na + ns) * 4) {
++		dev_warn(dev, "coreboot table: no usable reg (%d bytes, cells %d/%d)\n",
++			 reg ? bytes : -1, na, ns);
++		return -EINVAL;
++	}
++	*start = of_read_number(reg, na);
++	*len = of_read_number(reg + na, ns);
++	dev_warn(dev, "coreboot table: reg not translatable, using it as written: %pa + %pa (parent %s ranges)\n",
++		 start, len,
++		 of_property_present(np->parent, "ranges") ? "has" : "lacks");
++	if (*len > SZ_16M || *start < memblock_start_of_DRAM() ||
++	    *start >= memblock_end_of_DRAM() + SZ_64M) {
++		dev_warn(dev, "coreboot table: that is not in DRAM, left alone\n");
++		return -EINVAL;
++	}
++	return 0;
++}
++
+ static int coreboot_table_probe(struct platform_device *pdev)
+ {
+ 	resource_size_t len;
++	phys_addr_t start;
+ 	struct coreboot_table_header *header;
+ 	struct resource *res;
+ 	struct device *dev = &pdev->dev;
+@@ -159,15 +199,21 @@
+ 	int ret;
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+-	if (!res)
+-		return -EINVAL;
+-
+-	len = resource_size(res);
+-	if (!res->start || !len)
++	if (res) {
++		start = res->start;
++		len = resource_size(res);
++	} else {
++		ret = coreboot_table_raw_reg(dev, &start, &len);
++		if (ret)
++			return ret;
++	}
++	if (!start || !len) {
++		dev_warn(dev, "coreboot table: empty address or size\n");
+ 		return -EINVAL;
++	}
+ 
+ 	/* Check just the header first to make sure things are sane */
+-	header = memremap(res->start, sizeof(*header), MEMREMAP_WB);
++	header = memremap(start, sizeof(*header), MEMREMAP_WB);
+ 	if (!header)
+ 		return -ENOMEM;
+ 
+@@ -179,7 +225,7 @@
+ 		return -ENODEV;
+ 	}
+ 
+-	ptr = memremap(res->start, len, MEMREMAP_WB);
++	ptr = memremap(start, len, MEMREMAP_WB);
+ 	if (!ptr)
+ 		return -ENOMEM;
+ 

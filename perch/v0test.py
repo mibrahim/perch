@@ -6,7 +6,7 @@ installed beside it, and the fallback and update paths. Run it as
     python3 -m perch.v0test [--image IMG] [--newer-image IMG] [--stage NAME]... [--from-stage NAME]
                             [--install-timeout HOURS] [--work-dir DIR] [--fresh]
 
-Stages run in order (a single letter or the name works): usb (a), install (b), internal (c),
+Stages run in order (a single letter or the name works): usb (a), handover, install (b), internal (c),
 debian (d), boot-debian (e), fallback (f), states (b2). Each one is a separate step; they share the
 disk files in the work directory (default build/test/v0 under the project), so they can run in
 several invocations. A stage that needs an earlier one checks the disks and stops if they are not
@@ -43,7 +43,7 @@ from .build import REPO
 from .debs import log
 
 WORK_DEFAULT = os.path.join(REPO, "build", "test", "v0")
-IMAGE_DEFAULT = os.path.join(REPO, "out", image.image_name("chromebook", "img"))
+IMAGE_DEFAULT = os.path.join(REPO, "out", image.image_name("perch", "img"))
 INTERNAL_BYTES = 32 << 30
 INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "DEBIAN-ISO")
 KERN_MIN_SECTORS, PERCH_MIN_SECTORS = 64 * 2048, 128 * 2048  # the least an install makes them
@@ -54,11 +54,15 @@ GUEST_HOST = "10.0.2.2"  # the host as seen from QEMU's user networking
 # what the menu prints for the letter e: the command line, then a "> " prompt for the new one
 EDIT_RE = r"Command line \(empty line keeps it\):\r?\n  (?P<shown>[^\r\n]*)\r?\n> "
 KERNEL_HANDOVER_RE = r"kexec: loaded|kexec -l failed|Boot failed"
+CONSOLE_BEFORE_KEXEC_RE = r"console (\w+) mode|Boot failed"  # Perch says the first just before kexec
+# the text installer of the bundled Debian ISO, which the stage "handover" starts, and its first screen
+TEXT_INSTALLER = r"^Install\s*(\[|$)"
+INSTALLER_FIRST_SCREEN = r"Select a language"
 
-STAGE_ORDER = ["usb", "install", "internal", "capture", "repair", "debian-stick", "debian-perch-stick", "debian",
+STAGE_ORDER = ["usb", "handover", "install", "internal", "capture", "repair", "debian-stick", "debian-perch-stick", "debian",
                "boot-debian", "fallback", "states"]
 ON_REQUEST = ("capture", "debian-stick", "debian-perch-stick")
-CORE_STAGES = (("usb",), ("install", "internal"))  # --core: each group on disks of its own, at the same time
+CORE_STAGES = (("usb",), ("handover",), ("install", "internal"))  # --core: each group on disks of its own, at the same time
 CAPTURE_WAIT = 300  # seconds after kexec: the installer's start under emulation and most of the 3 minutes  # not part of a run of all stages: it installs a system, as "debian" does
 STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
                  "f": "fallback", "b2": "states", "r": "repair"}
@@ -642,7 +646,7 @@ def stage_usb(run):
         s.q.send_key("down")  # from "Install Perch to this Chromebook" to the bundled installer
         time.sleep(2)
         s.q.send_key("ret")
-        k = s.con.wait_for(r"console (\w+) mode", 600, start=m.end())
+        k = s.con.wait_for(CONSOLE_BEFORE_KEXEC_RE, 600, start=m.end())
         after = s.con.buf[m.end():]
         run.check(st, "the graphical menu's choice starts the Debian installer",
                   bool(re.search(r"Starting: .*Debian 13", after)) and "kexec: loaded" in after)
@@ -662,16 +666,67 @@ def stage_usb(run):
         if n is None:
             raise StageFail("no installer entry")
         answer(s, "%s\n" % n)
-        k = s.con.wait_for(r"console (\w+) mode", 600, start=pos)
+        k = s.con.wait_for(CONSOLE_BEFORE_KEXEC_RE, 600, start=pos)
         after = s.con.buf[pos:]
+        loaded = k is not None and "kexec: loaded" in after
         run.check(st, "the graphical installer is started with Perch's additions",
-                  k is not None and "Starting: Graphical install" in after and "installer.initrd" in after)
-        colours, deadline = 0, time.time() + 900
+                  loaded and "Starting: Graphical install" in after and "installer.initrd" in after)
+        # without a handover the screen still shows Perch's own colourful menu: that does not count
+        colours, deadline = 0, time.time() + (900 if loaded else 0)
         while time.time() < deadline and colours < GTK_COLOURS:
             time.sleep(20)
             colours = png_colors(s.shot("installer-gtk"))
-        run.check(st, "the graphical installer draws its first screen", colours >= GTK_COLOURS,
+        run.check(st, "the graphical installer draws its first screen", loaded and colours >= GTK_COLOURS,
                   "%d colours on screen" % colours)
+    finally:
+        s.close(kill=True)
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def stage_handover(run):
+    """The handover, which is Perch's whole job, short enough for the core tier: Perch starts the Debian
+    installer on the image, as a user would, and the installer has to show its first screen. Its text mode is
+    chosen and put on the serial console, and the stage stops at the first question. An image without an
+    installer ("lite") starts another copy of Perch instead."""
+    st = "handover"
+    run.forget(st)
+    if not os.path.exists(run.usb):  # on its own, without stage usb before it
+        prepare_disks(run)
+    started = time.time()
+    s = Session(run, st, "stick", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
+                internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        m = wait_menu(s)
+        view = s.con.buf[:m.end()]
+        if has_installer(run.usb):
+            sub = re.search(r"Install Debian 13\s+\(m(\d+): more\)", view)
+            if not sub:
+                raise StageFail("no installer submenu on the menu's first page")
+            answer(s, "m%s\n" % sub.group(1))
+            page = s.con.wait_for(re.escape(qemutest.MENU_PROMPT), 120, start=m.end())
+            entries = [(e.group(1), e.group(2)) for e in
+                       qemutest.MENU_ENTRY.finditer(s.con.buf[m.end():page.end() if page else None])]
+            n, t = find_entry(entries, TEXT_INSTALLER)
+            if n is None:
+                raise StageFail("no text installer in the submenu: %s" % entries)
+            answer(s, "%se\n" % n)
+            ed = s.con.wait_for(EDIT_RE, 120, start=page.end())
+            if not ed:
+                raise StageFail("the command line editor did not open ('Command line ... > ')")
+            pos = ed.end()
+            answer(s, edit_cmdline(ed.group("shown").strip(), "") + "\n")  # adds the serial console
+            proof, what = INSTALLER_FIRST_SCREEN, "the Debian installer shows its first screen"
+        else:
+            pos = m.end()
+            answer(s, "k\n")
+            proof, what = re.escape(qemutest.MENU_PROMPT), "the new Perch shows its menu"
+        k = s.con.wait_for(KERNEL_HANDOVER_RE, 600, start=pos)
+        loaded = bool(k) and "loaded" in k.group(0)
+        run.check(st, "Perch loads the next kernel and jumps to it", loaded, k.group(0) if k else "nothing")
+        if not loaded:
+            raise StageFail("no handover: " + " | ".join(s.con.buf[pos:].strip().splitlines()[-6:]))
+        ok = s.con.wait_for(proof, 900, start=k.end())
+        run.check(st, what, bool(ok), "%.0f s after the start of the stage" % (time.time() - started))
     finally:
         s.close(kill=True)
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
@@ -1061,7 +1116,7 @@ def stage_states(run):
     finally:
         s.close(kill=True)
     if not run.newer:
-        raise StageFail("the update test needs --newer-image (a build with a higher PERCH_VERSION)")
+        raise StageFail("the update test needs --newer-image (a higher PERCH_VERSION, or another build of the same one)")
     shutil.copyfile(run.newer, run.usb_newer)
     newer = fakefw.perch_fat(run.usb_newer)
     new_name = newer.read("perch/current").decode().strip()
@@ -1102,6 +1157,13 @@ def stage_states(run):
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
+def update_item(old_ver, new_ver):
+    """The menu item of a stick that can update the installed Perch."""
+    if old_ver == new_ver:
+        return "Update Perch on this Chromebook (%s, another build)" % new_ver
+    return "Update Perch on this Chromebook (%s -> %s)" % (old_ver, new_ver)
+
+
 def update_from_newer(run, st, name, old_ver, new_ver):
     """Boot the newer stick beside the installed disk and run "Update Perch" from its menu."""
     boot = fakefw.boot(run.usb_newer, run.firmware_dir("%s-%s" % (st, name)))
@@ -1109,10 +1171,9 @@ def update_from_newer(run, st, name, old_ver, new_ver):
     try:
         m = wait_menu(s)
         top = s.con.buf[:m.end()]
-        up = re.search(r"Update Perch on this Chromebook \(%s\W+%s\)" % (re.escape(old_ver or ""),
-                                                                    re.escape(new_ver or "")), top)
-        run.check(st, "%s: the newer stick offers 'Update Perch on this Chromebook (%s -> %s)'"
-                  % (name, old_ver, new_ver), bool(up))
+        item = update_item(old_ver, new_ver)
+        up = re.search(re.escape(item).replace(re.escape(" -> "), r"\W+"), top)
+        run.check(st, "%s: the newer stick offers '%s'" % (name, item), bool(up))
         if not up:
             raise StageFail("no update item")
         answer(s, "n\n")
@@ -1134,7 +1195,7 @@ def update_from_newer(run, st, name, old_ver, new_ver):
         s.close(kill=True)
 
 
-STAGE_FUNCS = {"usb": stage_usb, "install": stage_install, "internal": stage_internal, "repair": stage_repair,
+STAGE_FUNCS = {"usb": stage_usb, "handover": stage_handover, "install": stage_install, "internal": stage_internal, "repair": stage_repair,
                "capture": stage_capture, "debian-stick": stage_debian_stick, "debian-perch-stick": stage_debian_perch_stick,
                "debian": stage_debian, "boot-debian": stage_boot_debian, "fallback": stage_fallback,
                "states": stage_states}
@@ -1253,15 +1314,15 @@ def run_parts(parts, work_dir):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m perch.v0test", description=__doc__.split("\n")[0])
     ap.add_argument("--image", default=IMAGE_DEFAULT, help="the Perch USB image (out/...img)")
-    ap.add_argument("--newer-image", help="a build with a higher PERCH_VERSION, for stage states")
+    ap.add_argument("--newer-image", help="for stage states: a build with a higher PERCH_VERSION, or another build of the same one")
     ap.add_argument("--stage", action="append", help="run only this stage (repeatable): usb, install, ...")
     ap.add_argument("--from-stage", help="run from this stage on, in order")
     ap.add_argument("--install-timeout", type=float, default=4.0, help="hours for the Debian install")
     ap.add_argument("--work-dir", default=WORK_DEFAULT)
     ap.add_argument("--fresh", action="store_true", help="delete the work directory first")
     ap.add_argument("--core", action="store_true",
-                    help="the core tier, for every change and image: the unit tests and the stages usb, install "
-                         "and internal, side by side")
+                    help="the core tier, for every change and image: the unit tests and the stages usb, handover, "
+                         "install and internal, side by side")
     a = ap.parse_args(argv)
     if a.core:
         if a.stage or a.from_stage:

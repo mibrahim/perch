@@ -33,6 +33,10 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 | Repair, the lite image, the large countdown, log capture (`g`) | works |
 | Rescue login, from the stick and from the internal drive | works |
 
+**0.2.0, now in this source tree, has not run on any Chromebook yet.** It replaces the third-party kernel
+with Perch's own, one for the arm64 Chromebooks listed below ([kernel/README.md](kernel/README.md)). So far
+it has run only in QEMU. Everything in the table above was tested with 0.1.x.
+
 Plans and design: [designdocs/PLAN.md](designdocs/PLAN.md); the first hardware experiments: [designdocs/PHASE0.md](designdocs/PHASE0.md).
 
 ## Your Linux stays independent of Perch
@@ -51,20 +55,21 @@ Perch is only the doorway. When you pick a system, Perch reads **that system's o
   future filesystem or kernel format a distro starts using, or a fix. Updating is optional and safe
   (the new version is tried once; if it fails, the old one boots).
 
-Perch needs its own kernel, because it has to run on the Chromebook before any distro is installed. On
-kukui that is a Chromebook-tuned build (Linux 6.18, from
-[hexdump0815's MT81xx kernels](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)), pinned
-by SHA256 and downloaded at build time: the 11a's firmware refuses kernels larger than about 32 MiB
-unpacked, which rules out Debian's stock arm64 kernels. Perch's kernel does not limit which distro you run;
-each distro boots its own kernel.
+Perch needs its own kernel, because it has to run on the Chromebook before any distro is installed. From
+0.2.0 that is a small build of mainline Linux 6.18 with only what Perch uses (about 15 MiB unpacked; the
+11a's firmware refuses kernels larger than about 32 MiB, which rules out Debian's stock arm64 kernels).
+It is built from the kernel.org source, pinned by SHA256, with [Perch's configuration](kernel/README.md).
+Versions 0.1.x used [hexdump0815's MT81xx kernel](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel),
+which `bin/perch build --kernel chromebook` still builds for kukui. Perch's kernel does not limit which
+distro you run; each distro boots its own kernel.
 
 ## Compatibility
 
-Today Perch is built for one family, **kukui** (`out/perch-kukui-chromebook.img`). Other 64-bit families
-and a 32-bit image are planned. "Kernel support" says which kernels carry the board's device trees and
-drivers; for the untested rows it is what the kernel supports on paper, and the firmware's kernel-size limit
-(see above) may still require a Chromebook-tuned kernel. "Tested" means someone booted Perch on that
-hardware.
+From 0.2.0 one image covers the 64-bit families below except rauru; the firmware picks the device tree of
+the machine. A 32-bit image is planned. "Kernel support" says which kernel carries the board's device trees
+and drivers; for the untested rows that is on paper only. The RK3399 "scarlet" tablets and one MT8186
+tablet variant have no picture yet
+([kernel/README.md](kernel/README.md)). "Tested" means someone booted Perch on that hardware.
 
 The following tables list testing on **real hardware**. If you tested Perch on a Chromebook, please let us
 know your results, whether it worked or not.
@@ -73,19 +78,19 @@ know your results, whether it worked or not.
 
 | Family | Chip | Example models | Kernel support | Tested |
 |---|---|---|---|---|
-| kukui | MediaTek MT8183 | HP Chromebook 11a, Lenovo IdeaPad Duet | Chromebook kernel 6.18 (hexdump0815) | **works** (HP 11a: Perch, Debian 13); Duet not yet |
-| oak / elm | MediaTek MT8173 | Acer Chromebook R13 | Debian 6.12 and 7.3 | not yet |
-| gru | Rockchip RK3399 | Samsung Chromebook Plus, Asus Chromebook Flip C101PA | Debian 6.12 and 7.3 | not yet |
-| trogdor | Qualcomm SC7180 | Lenovo IdeaPad Duet 5, HP Chromebook x2 11 | Debian 6.12 and 7.3 | not yet |
-| herobrine | Qualcomm SC7280 | | Debian 6.12 and 7.3 | not yet |
-| corsola | MediaTek MT8186 | | Debian 6.12 and 7.3 | not yet |
-| asurada | MediaTek MT8192 | Acer Chromebook 514 (CB514-2H) | Debian 6.12 and 7.3 | not yet |
-| cherry | MediaTek MT8195 | Acer Chromebook Spin 513 (CP513-2H) | Debian 6.12 and 7.3 | not yet |
-| geralt | MediaTek MT8188 | | Debian 7.3 (backports) only | not yet |
-| rauru | MediaTek MT8196 | | not in Debian's kernels yet | no |
+| kukui | MediaTek MT8183 | HP Chromebook 11a, Lenovo IdeaPad Duet | Perch's kernel 6.18 | **works** with 0.1.x (HP 11a: Perch, Debian 13); 0.2.0 and the Duet not yet |
+| oak / elm | MediaTek MT8173 | Acer Chromebook R13 | Perch's kernel 6.18 | not yet |
+| gru | Rockchip RK3399 | Samsung Chromebook Plus, Asus Chromebook Flip C101PA (not the scarlet tablets: no picture) | Perch's kernel 6.18 | not yet |
+| trogdor | Qualcomm SC7180 | Lenovo IdeaPad Duet 5, HP Chromebook x2 11 | Perch's kernel 6.18 | not yet |
+| herobrine | Qualcomm SC7280 | | Perch's kernel 6.18 | not yet |
+| corsola | MediaTek MT8186 | | Perch's kernel 6.18 | not yet |
+| asurada | MediaTek MT8192 | Acer Chromebook 514 (CB514-2H) | Perch's kernel 6.18 | not yet |
+| cherry | MediaTek MT8195 | Acer Chromebook Spin 513 (CP513-2H) | Perch's kernel 6.18 | not yet |
+| geralt | MediaTek MT8188 | | Perch's kernel 6.18 | not yet |
+| rauru | MediaTek MT8196 | | not in Perch's kernel yet | no |
 
-On the newer MediaTek chips (corsola, asurada, cherry, geralt), the kernel's support for some hardware
-(display, sound, Wi-Fi) is still partial.
+On the newer MediaTek chips (corsola, asurada, cherry, geralt), the support in your Linux's own kernel for
+some hardware (display, sound, Wi-Fi) may still be partial.
 
 ### 32-bit (`perch-armhf`, planned after the 64-bit image)
 
@@ -155,24 +160,24 @@ sudo crossystem dev_boot_usb=1
 ### 3. Write Perch to a USB stick
 
 Build the image on a Linux PC (packages: `u-boot-tools vboot-kernel-utils cgpt squashfs-tools lz4 zstd
-device-tree-compiler clang lld`):
+device-tree-compiler clang lld llvm make m4 bc libssl-dev`):
 
 ```bash
 bin/perch build
 ```
 
-The build downloads what it needs, including the Debian 13.8.0 arm64 network installer (it uses your copy in
-`~/Downloads` if there is one) and checks it against a pinned SHA256. Write
-`out/perch-kukui-chromebook.img` (about 900 MB) to the stick with GNOME Disks ("Restore Disk Image"),
-balenaEtcher, or:
+The build downloads what it needs, including the kernel source (150 MB; compiling it takes about two minutes
+on 32 cores, once) and the Debian 13.8.0 arm64 network installer (it uses your copy in `~/Downloads` if
+there is one), and checks both against pinned SHA256 sums. Write `out/perch-0.2.0-arm64.img` (about 900 MB)
+to the stick with GNOME Disks ("Restore Disk Image"), balenaEtcher, or:
 
 ```bash
-sudo dd if=out/perch-kukui-chromebook.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/perch-0.2.0-arm64.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 `/dev/sdX` is the USB stick, not your PC's disk; check with `lsblk` first. Everything on it is erased.
 
-**A small rescue and update stick:** `bin/perch build --lite` makes `out/perch-kukui-chromebook-lite.img`,
+**A small rescue and update stick:** `bin/perch build --lite` makes `out/perch-0.2.0-arm64-lite.img`,
 about 50 MiB, for a stick of 60 MB or more. It starts, installs, updates and repairs Perch like the full
 image, but carries no Debian installer: installing a Linux then needs an installer ISO on another stick.
 The internal drive gets the same partition sizes as from the full image, so either kind of stick can
@@ -205,9 +210,9 @@ from the internal disk; the stick is no longer needed:
 
 ![Perch's menu started from the internal disk](designdocs/screenshots/v0-internal-menu.png)
 
-**Updating Perch later:** boot a stick with a newer Perch; the menu offers "Update Perch on this
-Chromebook". It erases nothing: the new version goes to the second kernel partition, is tried once, and the
-old one starts again if it fails.
+**Updating Perch later:** boot a stick with a newer Perch (from 0.2.0 also a rebuilt one of the same
+version); the menu offers "Update Perch on this Chromebook". It erases nothing: the new Perch goes to the
+second kernel partition, is tried once, and the old one starts again if it fails.
 
 ### 6. Install your Linux
 
@@ -273,7 +278,8 @@ it (Esc + Refresh + Power). This restores ChromeOS and removes Perch.
 ## Credits
 
 Perch stands on other people's work: [hexdump0815's kernel](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)
-runs it on the HP 11a, [LVGL](https://lvgl.io) draws the menu, kexec-tools starts your system, and
+ran 0.1.x on the HP 11a, mainline [Linux](https://kernel.org) is what Perch's own kernel is built from,
+[LVGL](https://lvgl.io) draws the menu, kexec-tools starts your system, and
 BusyBox, ChromiumOS vboot and Debian supply the rest. See [CREDITS.md](CREDITS.md) for the full list
 and what each one does.
 
@@ -281,5 +287,6 @@ and what each one does.
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The repository holds source only. Images
 made by `perch build` also contain software downloaded at build time under its own licenses: GPL-2.0 Linux
-(the kukui kernel from hexdump0815's builds), BusyBox and kexec-tools from Debian packages, and the
+(built from kernel.org's source with the patches in `kernel/patches/`, which are GPL-2.0 too; or, with
+`--kernel chromebook`, hexdump0815's build), BusyBox and kexec-tools from Debian packages, and the
 unmodified Debian 13 network installer ISO.

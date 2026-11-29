@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which kernel goes into an image, and where its files are once unpacked.
 
+* perch: Perch's own small kernel for arm64 Chromebooks, built here from a mainline release
+  (perch/mainline.py).
 * chromebook: hexdump0815's mainline kernel for MediaTek Chromebooks (a third-party build, pinned
   by SHA256). The HP 11a's firmware starts it; most drivers are built in.
 * stable: Debian 13's own kernel, one package (linux-image-<version>).
@@ -13,7 +15,7 @@ import os
 import shutil
 import tarfile
 
-from . import debs
+from . import debs, mainline
 
 CHROMEBOOK = {
     "version": "6.18.34-stb-cbm+",
@@ -30,6 +32,7 @@ DEBIAN_SOURCES = {
     "backports": [("https://deb.debian.org/debian", "trixie-backports")],
 }
 FLAVOURS = ("chromebook", "stable", "backports")
+OWN_FLAVOURS = tuple(mainline.FLAVOURS)  # built here from source, for the board "chromebooks"
 
 
 class Kernel:
@@ -116,12 +119,25 @@ def fetch_chromebook(cache, pkgs):
                   version, dict(spec))
 
 
+def fetch_own(flavour, cache, pkgs):
+    built = mainline.build(flavour, cache=cache, build_root=os.path.dirname(pkgs))
+    return Kernel(flavour, built.release, built.image, built.moddir, built.dtbdir, built.config,
+                  built.builtin, mainline.SOURCE["version"],
+                  {"source": "mainline Linux built by perch (kernel/*.config)",
+                   "url": mainline.SOURCE["url"], "sha256": mainline.SOURCE["sha256"],
+                   "fragments": mainline.fragment_names(flavour),
+                   "license": "GPL-2.0-only (the Linux kernel)"})
+
+
 def fetch(flavour, cache, pkgs, refresh=False, record=None):
-    """Download and unpack the arm64 kernel of a flavour; record(archive, name) notes each package."""
+    """Download and unpack the arm64 kernel of a flavour; record(archive, name) notes each package.
+    Perch's own flavour is built from source."""
     if flavour == "chromebook":
         return fetch_chromebook(cache, pkgs)
+    if flavour in OWN_FLAVOURS:
+        return fetch_own(flavour, cache, pkgs)
     if flavour not in DEBIAN_SOURCES:
-        raise SystemExit("unknown kernel %r (choose from %s)" % (flavour, ", ".join(FLAVOURS)))
+        raise SystemExit("unknown kernel %r (choose from %s)" % (flavour, ", ".join(OWN_FLAVOURS + FLAVOURS)))
     if DEBIAN_SOURCES[flavour] is None:
         arc = debs.Archive(cache, refresh=refresh)
     else:

@@ -184,8 +184,10 @@ def _inrelease_sha256(text, member):
 class Archive:
     """Merged view over the Packages indexes of several suites."""
 
-    def __init__(self, cache_dir, sources=DEFAULT_SOURCES, refresh=False):
+    def __init__(self, cache_dir, sources=DEFAULT_SOURCES, refresh=False, arch=ARCH):
+        """arch: ARCH for what goes into an image; "amd64" for host tools of the kernel build."""
         self.cache = cache_dir
+        self.arch = arch
         self.packages = {}  # name -> stanza (newest version wins), stanza has '_base'
         self.provides = {}  # virtual name -> [package names]
         os.makedirs(os.path.join(cache_dir, "index"), exist_ok=True)
@@ -195,6 +197,8 @@ class Archive:
 
     def _load(self, base, suite, refresh):
         tag = re.sub(r"[^A-Za-z0-9]+", "_", base.split("//", 1)[1]) + "_" + suite
+        if self.arch != ARCH:
+            tag += "_" + self.arch  # its own index files beside the arm64 ones
         inrel = os.path.join(self.cache, "index", tag + ".InRelease")
         pxz = os.path.join(self.cache, "index", tag + ".Packages.xz")
         if refresh or not os.path.exists(inrel):
@@ -205,7 +209,7 @@ class Archive:
         _verify_inrelease(inrel)
         with open(inrel, encoding="utf-8") as f:
             text = f.read()
-        member = "main/binary-%s/Packages.xz" % ARCH
+        member = "main/binary-%s/Packages.xz" % self.arch
         want, size = _inrelease_sha256(text, member)
         if not os.path.exists(pxz) or sha256_file(pxz) != want:
             fetch("%s/dists/%s/%s" % (base, suite, member), pxz)

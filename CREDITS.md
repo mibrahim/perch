@@ -6,11 +6,17 @@ and Perch would not exist without them. Thank you.
 Licenses and exact versions are in [NOTICE](NOTICE) and `out/perch-<board>.json`. This page says who
 did the work and what Perch uses it for.
 
+## The Linux kernel
+
+Perch's own kernel is mainline [Linux](https://kernel.org) (GPL-2.0), the stable release 6.18, with Perch's
+configuration and two small patches (`kernel/patches/`, GPL-2.0).
+
 ## hexdump0815
 
-Perch runs on the HP Chromebook 11a because of
-[hexdump0815](https://github.com/hexdump0815). These parts of every kukui image are taken unchanged
-from the [linux-mainline-mediatek-mt81xx-kernel](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)
+Perch first ran on the HP Chromebook 11a because of
+[hexdump0815](https://github.com/hexdump0815). From 0.2.0 Perch builds its own kernel from kernel.org's
+source, and learned what the 11a needs by comparing with theirs. In 0.1.x, and in images built with
+`--kernel chromebook`, these parts are taken unchanged from the [linux-mainline-mediatek-mt81xx-kernel](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel)
 release 6.18.34-stb-cbm+:
 
 - **The kernel.** It's Linux 6.18 configured for MediaTek Chromebooks, with the display, eMMC, USB,
@@ -33,7 +39,7 @@ Thank you, hexdump0815.
 
 | Project | What Perch uses it for | License |
 |---|---|---|
-| [hexdump0815's MT81xx kernels](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel) | The kernel that runs Perch on the kukui boards (HP Chromebook 11a). It is a Linux 6.18 build tuned for MediaTek Chromebooks, and small enough for the firmware to load. Debian's stock kernels are too large. hexdump0815's years of work on these machines (see also [imagebuilder](https://github.com/hexdump0815/imagebuilder)) is what made the 11a work. | GPL-2.0 |
+| [hexdump0815's MT81xx kernels](https://github.com/hexdump0815/linux-mainline-mediatek-mt81xx-kernel) | The kernel that ran Perch 0.1.x on the kukui boards (HP Chromebook 11a), still available with `--kernel chromebook`. It is a Linux 6.18 build tuned for MediaTek Chromebooks, and small enough for the firmware to load. Debian's stock kernels are too large. hexdump0815's years of work on these machines (see also [imagebuilder](https://github.com/hexdump0815/imagebuilder)) is what made the 11a work. | GPL-2.0 |
 | [Linux](https://kernel.org) | Under all of the above, the kernel and its MediaTek, ChromeOS EC and kexec drivers. | GPL-2.0 |
 | [LVGL](https://lvgl.io) | The graphical boot menu (`menu/`, vendored as LVGL 9.6.0). | MIT |
 | [Montserrat](https://github.com/JulietaUla/Montserrat) by Julieta Ulanovsky and [Font Awesome](https://fontawesome.com) | The menu's lettering and symbols, through LVGL's built-in fonts. | OFL-1.1 |

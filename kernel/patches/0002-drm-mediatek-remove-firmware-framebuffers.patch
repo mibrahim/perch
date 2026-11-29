@@ -1,0 +1,35 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+drm/mediatek: remove firmware framebuffers when the driver binds
+
+A change to the Linux kernel, so under the kernel's licence (GPL-2.0-only),
+unlike Perch's own files.
+
+Rockchip's and Qualcomm's display drivers replace a firmware framebuffer
+(simpledrm on coreboot's "simple-framebuffer") when they take over; 6.18's
+MediaTek driver does not. On a Chromebook the firmware switches its display
+off before it starts the kernel, so that framebuffer would stay /dev/fb0 and
+show nothing, with the working display as fb1.
+
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -4,6 +4,7 @@
+  * Author: YT SHEN <yt.shen@mediatek.com>
+  */
+ 
++#include <linux/aperture.h>
+ #include <linux/component.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -655,6 +656,11 @@
+ 	if (!mtk_drm_get_all_drm_priv(dev))
+ 		return 0;
+ 
++	/* Remove a framebuffer the firmware described, so that this one is fb0. */
++	ret = aperture_remove_all_conflicting_devices(mtk_drm_driver.name);
++	if (ret)
++		goto err_put_dev;
++
+ 	drm = drm_dev_alloc(&mtk_drm_driver, dev);
+ 	if (IS_ERR(drm)) {
+ 		ret = PTR_ERR(drm);

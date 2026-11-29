@@ -14,10 +14,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from perch import v0test  # noqa: E402
 BUSYBOX = os.path.join(ROOT, "build", "pkgs", "busybox-static", "usr", "bin", "busybox")
 
 GRUB_DEBIAN = """set default=0
@@ -258,6 +261,12 @@ class MenuTest(unittest.TestCase):
                                      "  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", ""])
         self.assertIn("  n) Reinstall Perch (erases the internal disk)", more)
         self.assertNotIn("  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", more)
+
+    def test_an_update_to_another_build_of_the_same_version_says_so(self):
+        body = 'install_offer() { echo update 0.2.0 0.2.0 sda; }\noffer_set\nmenu\necho @@\n'
+        main = self.views(self.ash(body, scan=True))[0]
+        self.assertIn("  n) Update Perch on this Chromebook (0.2.0, another build)", main)
+        self.assertEqual(v0test.update_item("0.2.0", "0.2.0"), main[3][5:])
 
     def test_repair_is_offered_on_the_main_page(self):
         body = 'install_offer() { echo repair sda; }\noffer_set\nmenu\necho @@\nmenu_model\necho @@\n'

@@ -139,6 +139,22 @@ class PerchFsTest(unittest.TestCase):
         rc, reason, cur, _ = self.load()
         self.assertEqual((rc, reason), (1, "manifest missing: " + other + ".manifest"))
 
+    def test_the_bundle_of_this_build_comes_before_another_build_of_the_version(self):
+        # current names the bundle of an older build; this initramfs has the name of its own
+        other = BUNDLE + ".b11111111"
+        self.perch(current=other + "\n")
+        with open(os.path.join(self.tmp, "release"), "w") as f:
+            f.write("0.1.0 (Perch, build 22222222)\n")
+        with open(os.path.join(self.tmp, "own"), "w") as f:
+            f.write(BUNDLE + "\n")
+        rc, _reason, cur, _ = self.load('PF_BUNDLE_FILE="$1/own"\n')
+        self.assertEqual((rc, cur), (0, BUNDLE))
+        # its own is not on the partition: the one named by current is used (and is missing here)
+        with open(os.path.join(self.tmp, "own"), "w") as f:
+            f.write(BUNDLE + ".b22222222\n")
+        rc, reason, _cur, _ = self.load('PF_BUNDLE_FILE="$1/own"\n')
+        self.assertEqual((rc, reason), (1, "manifest missing: " + other + ".manifest"))
+
     def test_reasons(self):
         digest_bad = "0" * 64
         cases = [

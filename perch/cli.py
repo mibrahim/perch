@@ -10,6 +10,17 @@ from . import build as build_mod
 from . import image, kernel
 
 
+KERNELS = kernel.OWN_FLAVOURS + kernel.FLAVOURS
+
+
+def board_for(choice, board):
+    """The board a build or test is for: the one named, else the one the kernel goes with. Perch's own
+    kernel (the default) covers every arm64 Chromebook; the others are set up for kukui."""
+    if board:
+        return board
+    return "kukui" if choice == "all" or choice in kernel.FLAVOURS else "chromebooks"
+
+
 def flavours(choice, board):
     if choice == "all":
         return list(kernel.FLAVOURS)
@@ -17,6 +28,7 @@ def flavours(choice, board):
 
 
 def cmd_build(a):
+    a.board = board_for(a.kernel, a.board)
     for f in flavours(a.kernel, a.board):
         try:
             build_mod.build(board=a.board, flavour=f, out_dir=a.out, kernel_compression=a.kernel_compression,
@@ -31,6 +43,7 @@ def cmd_build(a):
 
 def cmd_test(a):
     from . import qemutest
+    a.board = board_for(a.kernel, a.board)
     chosen = flavours(a.kernel, a.board)
     if a.iso_image:
         sys.exit(qemutest.run_iso_image(os.path.abspath(a.iso_image), entry=a.entry, minutes=a.minutes,
@@ -52,7 +65,7 @@ def cmd_test(a):
 def cmd_write(a):
     from . import write
     if not a.image and not a.kernel:
-        raise SystemExit("say which image: --kernel %s, or --image FILE" % "|".join(kernel.FLAVOURS))
+        raise SystemExit("say which image: --kernel %s, or --image FILE" % "|".join(KERNELS))
     write.write_image(a.device, a.image or os.path.join(build_mod.REPO, "out",
                       image.image_name(a.kernel, "img")), yes=a.yes)
 
@@ -70,9 +83,13 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("build", help="build the image in out/ (Debian userland, chosen kernel)")
-    b.add_argument("--board", default="kukui")
-    b.add_argument("--kernel", choices=list(kernel.FLAVOURS) + ["all"], default=None,
-                   help="chromebook (default for kukui), Debian stable or backports, or all")
+    b.add_argument("--board", default=None,
+                   help="chromebooks (every arm64 Chromebook family, the default) or kukui (the default with "
+                        "--kernel chromebook, stable, backports or all)")
+    b.add_argument("--kernel", choices=list(KERNELS) + ["all"], default=None,
+                   help="perch (default): Perch's own kernel, built from source; chromebook: the third-party "
+                        "MediaTek kernel (default of board kukui); Debian stable or backports; all: the "
+                        "three that are downloaded")
     b.add_argument("--allow-large-kernel", action="store_true",
                    help="build even if the kernel exceeds the board firmware's limit (QEMU tests)")
     b.add_argument("--out", default=None, help="output directory (default: out/)")
@@ -96,8 +113,8 @@ def main(argv=None):
     b.set_defaults(func=cmd_build)
 
     t = sub.add_parser("test", help="boot the built image's kernel and initramfs in QEMU")
-    t.add_argument("--board", default="kukui")
-    t.add_argument("--kernel", choices=list(kernel.FLAVOURS) + ["all"], default=None,
+    t.add_argument("--board", default=None)
+    t.add_argument("--kernel", choices=list(KERNELS) + ["all"], default=None,
                    help="which built image to test (default: the board's default kernel)")
     t.add_argument("--scenario", action="append", help="run only this scenario (may be repeated)")
     t.add_argument("--tag", help="test the image with this name tag instead of the standard one: stockdtb "
@@ -116,7 +133,7 @@ def main(argv=None):
 
     w = sub.add_parser("write", help="write an image to a USB stick or SD card (needs write access to it)")
     w.add_argument("device", help="whole-disk device, e.g. /dev/sdX")
-    w.add_argument("--kernel", choices=list(kernel.FLAVOURS), default=None)
+    w.add_argument("--kernel", choices=list(KERNELS), default=None)
     w.add_argument("--image", default=None)
     w.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     w.set_defaults(func=cmd_write)

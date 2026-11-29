@@ -7,6 +7,7 @@
 * perch-gui --render draws the first page (and a submenu page) to a PPM file with no device; the picture
   must not be blank. Skipped when clang/lld are missing or the aarch64 binary cannot run (binfmt).
 * perch-gui --mode and --restore need /dev/tty1; without access they must fail cleanly (exit 1, a message).
+* perch-gui --fbinfo on something that is no framebuffer must fail cleanly.
 
 Run from the project root:  python3 -m unittest discover -s test -p test_gui.py
 """
@@ -309,6 +310,12 @@ class GuiRenderTest(unittest.TestCase):
         still = blue_below_middle(self.render("no-countdown"))
         counting = blue_below_middle(self.render("countdown", "--timeout", "5", "--default", "1"))
         self.assertGreater(counting - still, 3000, "the number and the name, in the selection bar's blue")
+
+    def test_fbinfo_of_something_else_fails_cleanly(self):
+        for path, says in (("/dev/null", b"not a framebuffer"), (os.path.join(self.tmp, "none"), b"cannot be opened")):
+            r = subprocess.run([BIN, "--fbinfo", path], capture_output=True, timeout=30)
+            self.assertEqual(r.returncode, 1, r)
+            self.assertIn(says, r.stderr)
 
     def test_mode_without_tty_fails_cleanly(self):
         if os.access("/dev/tty1", os.R_OK | os.W_OK):

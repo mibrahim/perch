@@ -4,6 +4,7 @@
  * usage: perch-gui [--timeout SECONDS] [--default KEY] --assets DIR MODEL OUT
  *        perch-gui --restore          put /dev/tty1 back into text mode
  *        perch-gui --mode             print "text" or "graphics" (KDGETMODE of /dev/tty1)
+ *        perch-gui --fbinfo [DEVICE]  say what the framebuffer is (default /dev/fb0)
  *        perch-gui --render FILE.ppm --size WxH [--page ID] [--timeout N] [--default KEY]
  *                  [--assets DIR] MODEL       draw the first page to a PPM file (no device)
  * MODEL records (tab separated; see the Perch design, section 8):
@@ -175,7 +176,11 @@ static const char *rec_label_for_key(const char *key) {
 
 /* ---------------------------------------------------------------- pixels */
 
-static uint32_t scale_bits(uint32_t v, uint32_t len) { return len >= 8 ? v : v >> (8 - len); }
+/* an 8-bit channel in a field of len bits: cut short for 16 bpp, stretched for 30 bpp */
+static uint32_t scale_bits(uint32_t v, uint32_t len) {
+	if (len >= 8) return len > 16 ? v : (v << (len - 8)) | (v >> (16 - len));
+	return v >> (8 - len);
+}
 
 static void put_pixel(uint32_t x, uint32_t y, uint32_t r, uint32_t g, uint32_t b) {
 	if (x >= W || y >= H) return;
@@ -992,9 +997,30 @@ static int load_model(const char *path) {
 	return 0;
 }
 
+/* --fbinfo: what /dev/fb0 is, for the saved diagnostics. Changes nothing. */
+static int fbinfo_main(const char *path) {
+	struct ps_fb_info in;
+	char b[512];
+	int r = ps_fb_info(path, &in);
+	if (r != 0) {
+		snprintf(b, sizeof b, "perch-gui: %s: %s\n", path, r == -1 ? "cannot be opened" : "is not a framebuffer");
+		ps_puts(2, b);
+		return 1;
+	}
+	snprintf(b, sizeof b,
+	         "id %s\nvisible %ux%u, virtual %ux%u, offset %u,%u\nbits per pixel %u, grayscale %u, visual %u\n"
+	         "line length %u, memory %u\nred %u:%u, green %u:%u, blue %u:%u, transparency %u:%u (offset:length)\n"
+	         "size %ux%u mm, rotate %u\n",
+	         in.id, in.xres, in.yres, in.xvirtual, in.yvirtual, in.xoffset, in.yoffset, in.bpp, in.grayscale,
+	         in.visual, in.line, in.smem_len, in.bits[0][0], in.bits[0][1], in.bits[1][0], in.bits[1][1],
+	         in.bits[2][0], in.bits[2][1], in.bits[3][0], in.bits[3][1], in.mm_w, in.mm_h, in.rotate);
+	ps_puts(1, b);
+	return 0;
+}
+
 static void usage(void) {
 	ps_puts(2, "usage: perch-gui [--timeout S] [--default KEY] --assets DIR MODEL OUT\n"
-	           "       perch-gui --restore | --mode\n"
+	           "       perch-gui --restore | --mode | --fbinfo [DEVICE]\n"
 	           "       perch-gui --render FILE.ppm --size WxH [--page ID] MODEL\n");
 }
 
@@ -1031,6 +1057,7 @@ long perch_main(long argc, char **argv) {
 		const char *a = argv[i];
 		if (ps_streq(a, "--restore")) return restore_main();
 		if (ps_streq(a, "--mode")) return mode_main();
+		if (ps_streq(a, "--fbinfo")) return fbinfo_main(i + 1 < argc ? argv[i + 1] : "/dev/fb0");
 		if (ps_streq(a, "--timeout") && i + 1 < argc) { if (ps_parse_int(argv[++i], &opt_timeout)) { usage(); return 2; } }
 		else if (ps_streq(a, "--default") && i + 1 < argc) { ps_copy(opt_default, argv[++i], sizeof opt_default); have_opt_default = 1; }
 		else if (ps_streq(a, "--assets") && i + 1 < argc) assets_dir = argv[++i];

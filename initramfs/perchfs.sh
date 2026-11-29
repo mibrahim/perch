@@ -31,6 +31,7 @@ PF_MOUNT_SQ=${PF_MOUNT_SQ:-mount -t squashfs -o ro,loop}
 PF_SHA=${PF_SHA:-sha256sum}
 PF_CGPT=${PF_CGPT:-cgpt}
 PF_RELEASE=${PF_RELEASE:-/etc/perch-release}
+PF_BUNDLE_FILE=${PF_BUNDLE_FILE:-/etc/perch-bundle}  # the name of this build's bundle
 if [ -z "$PF_OWN_VERSION" ]; then
 	PF_OWN_VERSION=$(head -n 1 "$PF_RELEASE" 2>/dev/null | awk '{ print $1; exit }')
 fi
@@ -58,6 +59,14 @@ pf_umount() { # the PERCH partition's mount point
 pf_name_ok() {
 	case $1 in ""|.*|*[!A-Za-z0-9._+-]*) return 1;; esac
 	return 0
+}
+
+# The name of the bundle that belongs to this Perch, whose version is VERSION. Two builds of one version
+# have bundles of different names (tools-0.2.0.b1234abcd), so that an update from one to the other leaves
+# the old bundle for the old kernel. Without a name of its own: tools-VERSION, as up to 0.1.8.
+pf_own_bundle() { # VERSION
+	_ob=$(head -n 1 "$PF_BUNDLE_FILE" 2>/dev/null)
+	echo "${_ob:-tools-$1}"
 }
 
 # The manifest FILE, read into PF_LIST. Returns 1 when it is invalid or truncated: wrong first line,
@@ -120,8 +129,8 @@ pf_load() { # DEV
 	mkdir -p "$PF_MNT"
 	$PF_MOUNT_RO "$1" "$PF_MNT" >>"${PF_LOG:-/dev/null}" 2>&1 || { pf_fail "cannot mount PERCH"; return 1; }
 	pf_settings
-	if [ -n "$PF_OWN_VERSION" ] && [ -f "$PF_MNT/perch/tools-$PF_OWN_VERSION.manifest" ]; then
-		_pl_cur=tools-$PF_OWN_VERSION
+	if [ -n "$PF_OWN_VERSION" ] && [ -f "$PF_MNT/perch/$(pf_own_bundle "$PF_OWN_VERSION").manifest" ]; then
+		_pl_cur=$(pf_own_bundle "$PF_OWN_VERSION")
 	else
 		_pl_cur=$(head -n 1 "$PF_MNT/perch/current" 2>/dev/null | tr -d ' \t\r')
 	fi

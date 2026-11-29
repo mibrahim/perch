@@ -226,7 +226,13 @@ installs itself**: menu entry **"Install Perch to this Chromebook"**, running fr
   once its menu is up, sets itself priority 2 successful and the other slot priority 1: fixed values, never
   copied from the disk; a slot that is not successful is never given that bit by the other one. A new Perch
   that does not get that far stays at 0, the old one starts again, and because `perch/current` changes only
-  when the new Perch reaches its menu, a stick offers the update again.
+  when the new Perch reaches its menu, a stick offers the update again. Since 0.2.0 a stick also updates an
+  installed Perch of its own version when it is another build (a version keeps its number while it is being
+  tested): the bundle is `tools-<version>.b<build ID>`, so the one in use stays beside the new one. From 0.2.0, on a Chromebook, reaching
+  the menu is not enough: a Perch that is not yet marked also needs a display (not just the firmware's
+  framebuffer) and the EC's keyboard or buttons, waiting up to 20 s for them; without them it leaves its
+  flags alone, says so, and the next start uses the old one. A display that is detected but stays dark
+  cannot be noticed.
 * **Tools this adds to the image:** `cgpt` (Debian `cgpt`), `sgdisk`/`sfdisk`, `mkfs.vfat`/`mkfs.ext4`:
   about 2–3 MB.
 * **Testing:** the fake laptop gets a second virtio disk playing the internal drive: install from the
@@ -348,9 +354,14 @@ Debian arm64 container/VM; decide in phase 2.
 | Tier | When | What |
 |---|---|---|
 | **Unit** | every change | `python3 -m unittest discover -s test` (about 3 minutes) |
-| **Core** | every minor release: each image handed to a user | the unit tests and the QEMU stages `usb`, `install`, `internal`: `python3 -m perch.v0test --core` (after `bin/perch build`; `--image` for another one) |
+| **Core** | every minor release: each image handed to a user | the unit tests and the QEMU stages `usb`, `handover`, `install`, `internal`: `python3 -m perch.v0test --core` (after `bin/perch build`; `--image` for another one) |
 | **Area** | with a minor release, for each area it changed | self-install, update, boot flags or partition table: `states` and `repair`; installer additions or handover to an installer: the Debian install concerned (`debian`, `debian-stick`, `debian-perch-stick`); the log capture (letter `g`): `capture` |
 | **Full** | every major release | core, `repair`, `states` (with `--newer-image`), `debian`, `boot-debian`, `debian-stick`, `debian-perch-stick`, `capture`, and the 16 scenarios of `bin/perch test` |
+
+The core tier includes a handover of its own (`handover`, from 0.2.0): Perch starts the Debian installer on
+the image (its text mode, on the serial console) and the installer has to show its first question, "Select a
+language", where the stage stops. Starting another system is Perch's whole job; a Perch that cannot must
+fail here, not only in the full suite.
 
 Several changes are gathered into one minor release rather than running QEMU for each. A stage is run with
 `python3 -m perch.v0test --stage NAME --image IMG --work-dir DIR`; most need the disks that `install` and

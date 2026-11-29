@@ -105,6 +105,20 @@ class PartitionCheckTest(unittest.TestCase):
         self.assertEqual(info["name"], "tools-0.0.1")
         self.assertEqual(info["version"], "0.0.1")
 
+    def test_a_bundle_named_after_its_build(self):
+        name = bundle.bundle_name("0.0.1", "0a1b2c3d")
+        self.assertEqual(name, "tools-0.0.1.b0a1b2c3d")
+        os.rename(self.sqfs, os.path.join(self.pdir, name + ".sqfs"))
+        with open(os.path.join(self.pdir, name + ".manifest"), "w") as f:
+            f.write(bundle.format_manifest("0.0.1", [(sha(_read(os.path.join(self.pdir, name + ".sqfs"))),
+                                                     name + ".sqfs")]))
+        with open(os.path.join(self.pdir, "current"), "w") as f:
+            f.write(name + "\n")
+        self.assertEqual(bundle.check_partition(self.root)["name"], name)
+        for bad in ("0a1b", "0A1B2C3D", "zzzzzzzz"):
+            with self.assertRaises(bundle.BundleError):
+                bundle.bundle_name("0.0.1", bad)
+
     def test_checksum_mismatch_names_the_file(self):
         with open(self.sqfs, "ab") as f:
             f.write(b"!")

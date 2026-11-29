@@ -14,6 +14,7 @@
 #   perch.default=N     entry booted on timeout (default 1)
 #   perch.wait=N        seconds to wait for disks to appear (default 10)
 #   perch.debug         trace this script (set -x) into the log
+#   perch.autolog=S,... save kernel messages and display state to PERCH after S seconds (autolog.sh)
 #   perch.shell         open a shell before scanning
 #   perch.handover=X    set by Perch itself when it starts another copy of itself (self-test)
 
@@ -159,6 +160,23 @@ read_choice() {
 	exec 3<&-
 	CHOICE_TTY=${CHOICE_TTY:-console}
 }
+
+# ------------------------------------------------------------------ saving logs by itself
+# perch.autolog=SECONDS,...: autolog.sh writes what the kernel knows to PERCH at those times.
+start_autolog() {
+	_sa=$(arg autolog "")
+	[ -n "$_sa" ] || return 0
+	sh "${PERCH_LIB:-/lib/perch}/autolog.sh" "$_sa" "$OWN_KPART" < /dev/null >> "$RUN/autolog.log" 2>&1 &
+	log "autolog: saving to PERCH after $_sa seconds"
+}
+
+autolog_hold() { # autolog.sh leaves PERCH alone from now on; waits for a write under way
+	mkdir -p "$RUN/autolog.hold"
+	_ah=0
+	while [ -d "$RUN/autolog.lock" ] && [ $_ah -lt 200 ]; do usleep 100000; _ah=$((_ah + 1)); done
+}
+
+autolog_release() { rmdir "$RUN/autolog.hold" 2>/dev/null; return 0; }
 
 # ------------------------------------------------------------------ state partition (log)
 STATE_DEV=""
@@ -319,10 +337,52 @@ load_modules() {
 	log "modules: $ok loaded, $bad failed"
 }
 
+is_chromebook() {
+	grep -qa -e 'google,' -e 'mediatek,mt8183' "${PERCH_COMPAT_FILE:-/proc/device-tree/compatible}" 2>/dev/null
+}
+
+# Why the Perch now running should not count as one that works: on a Chromebook it needs a picture and the
+# built-in keyboard or buttons (the EC's). Prints nothing when it has both. Waits up to $1 seconds.
+unusable_why() { # SECONDS
+	is_chromebook || return 0
+	_uw_i=0
+	while :; do
+		_uw=""
+		_uw_fb=$(cat "${PERCH_SYSGFX:-/sys/class/graphics}/fb0/name" 2>/dev/null)
+		case $_uw_fb in
+			"") _uw="no display";;
+			# the firmware switches its display off before it starts the kernel
+			simple*) _uw="only the firmware's framebuffer, which may show nothing";;
+		esac
+		cat "${PERCH_SYSINPUT:-/sys/class/input}"/input*/name 2>/dev/null | grep -q '^cros_ec' ||
+			_uw="${_uw:+$_uw, and }no built-in keyboard or buttons"
+		[ -n "$_uw" ] || return 0
+		[ $_uw_i -lt "$1" ] || break
+		sleep 1
+		_uw_i=$((_uw_i + 1))
+	done
+	echo "$_uw"
+}
+
+# A self-installed Perch that has reached its menu is marked as one that works, unless it lacks what its
+# user needs: then its flags stay as the firmware left them, and the next start uses the Perch before it.
+prove_self() {
+	_ps_attrs=$(kpart_attrs "$OWN_PART")
+	case $_ps_attrs in *"priority 0,"*|*"successful 0"*) ;; *) return 0;; esac
+	_ps_why=$(unusable_why "${PERCH_PROVE_WAIT:-20}")
+	if [ -n "$_ps_why" ]; then
+		log "not marked as working: $_ps_why"
+		out "This new Perch is NOT marked as working ($_ps_why). The next start uses the one before it."
+		return 0
+	fi
+	pf_mark_successful "$OWN_DISK" "$OWN_NUM" "$_ps_attrs"
+	[ -z "$PF_PROMOTED" ] || set_current
+}
+
 wait_disks() {
 	i=0; stable=0; prev=""
-	panel=0 # boards where a framebuffer is expected: give the display drivers time to probe
-	grep -qa 'mediatek,mt8183' /proc/device-tree/compatible 2>/dev/null && panel=1
+	panel=0 # boards where a framebuffer is expected (Chromebooks): give the display drivers time to probe
+	is_chromebook && panel=1
 	while [ $i -lt $((WAIT * 4)) ]; do
 		cur=$(ls /sys/class/block | tr '\n' ' ')
 		if [ "$cur" = "$prev" ]; then stable=$((stable + 1)); else stable=0; prev=$cur; fi
@@ -833,6 +893,7 @@ scan() {
 is_mounted() { grep -q " $1 " /proc/mounts; }
 
 release_all() {
+	autolog_hold
 	if [ -n "$LATE_SAVE" ]; then kill "$LATE_SAVE" 2>/dev/null; wait "$LATE_SAVE" 2>/dev/null; LATE_SAVE=""; fi
 	# a save that the kill interrupted leaves its lock and mount behind
 	if [ -d $RUN/state.lock ]; then state_unmount; rmdir $RUN/state.lock; fi
@@ -1097,6 +1158,7 @@ boot_entry() { # N FLAGS (see the menu)
 	sync
 	have_fn console_check && console_check  # the console is in text mode, whatever the graphics did
 	kexec -e >> "$LOG" 2>&1
+	autolog_release
 	out "kexec -e returned: $(tail -n 1 "$LOG")"
 	return 1
 }
@@ -1121,7 +1183,7 @@ set_own_flags() { # cgpt options: change the boot flags of Perch's own partition
 # After an update: this version has reached its menu, so its bundle becomes the current one. Until then
 # perch/current names the version that works, and a stick keeps offering the update that failed.
 set_current() {
-	_sc=tools-${VERSION%% *}
+	_sc=$(pf_own_bundle "${VERSION%% *}")
 	state_open || { log "perch/current not updated: PERCH cannot be mounted"; return 1; }
 	_sc_d=${STATE_DIR:-/state}/perch
 	if [ -f "$_sc_d/$_sc.manifest" ] && [ "$(head -n 1 "$_sc_d/current" 2>/dev/null)" != "$_sc" ]; then
@@ -1178,7 +1240,9 @@ install_choice() {
 		repair) _ic=repair_perch;;
 		*) _ic=install_perch;;
 	esac
+	autolog_hold
 	if have_fn $_ic; then $_ic; else out "Unknown choice '$CHOICE'."; fi
+	autolog_release
 }
 
 have_gui() { # the graphical menu may be used for this choice
@@ -1214,7 +1278,10 @@ start_bundle() {
 		PERCH_FALLBACK="no PERCH partition"; log "Perch bundle not used: no PERCH partition"
 		return 0
 	fi
-	if ! pf_load "/dev/$STATE_DEV"; then
+	autolog_hold  # PERCH is mounted read-only to load the bundle
+	_sb_ok=1; pf_load "/dev/$STATE_DEV" || _sb_ok=0
+	autolog_release
+	if [ $_sb_ok = 0 ]; then
 		PERCH_FALLBACK=$PF_REASON
 		return 0
 	fi
@@ -1233,6 +1300,7 @@ main() {
 		out "Perch: stage 2, from the PERCH partition's bundle"
 	else
 		for t in $TTYS; do printf '\nPerch %s starting (kernel %s)\n' "$VERSION" "$KVER" > "/dev/$t"; done
+		start_autolog
 		load_modules
 		out "Perch: modules loaded, waiting for disks ..."
 		wait_disks
@@ -1248,8 +1316,7 @@ main() {
 	if [ -n "$STATE_DEV" ] && [ $INSTALLED = 0 ] && [ -n "$OWN_NUM" ]; then
 		case "$(readlink -f "$SYSBLK/$OWN_DISK" 2>/dev/null)" in
 			*/usb*) ;;
-			*) pf_mark_successful "$OWN_DISK" "$OWN_NUM" "$(kpart_attrs "$OWN_PART")"
-				[ -z "$PF_PROMOTED" ] || set_current;;
+			*) prove_self;;
 		esac
 	fi
 	save_log

@@ -343,7 +343,7 @@ si_bootable() { # NODE NUMBER: true when the firmware would start this kernel pa
 # Perch is known by its partition names and a valid bundle, not by partition types: an installer may have
 # changed those. PI_BROKEN says why the firmware cannot start it, and is empty when it can.
 perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid Perch
-	PI_DISK=""; PI_VERSION=""; PI_SLOT=""; PI_NUM_A=""; PI_NUM_B=""; PI_NUM_P=""; PI_BROKEN=""
+	PI_DISK=""; PI_VERSION=""; PI_BUNDLE=""; PI_SLOT=""; PI_NUM_A=""; PI_NUM_B=""; PI_NUM_P=""; PI_BROKEN=""
 	for _pi_s in "$SI_SYS"/*; do
 		[ -e "$_pi_s" ] || continue
 		_pi_d=${_pi_s##*/}
@@ -376,7 +376,7 @@ perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid P
 		elif [ "$_pi_sa" = 1 ]; then _pi_slot=A
 		elif [ "$_pi_sb" = 1 ]; then _pi_slot=B
 		fi
-		PI_DISK=$_pi_d; PI_VERSION=$_pi_ver; PI_SLOT=$_pi_slot
+		PI_DISK=$_pi_d; PI_VERSION=$_pi_ver; PI_BUNDLE=$_pi_cur; PI_SLOT=$_pi_slot
 		PI_NUM_A=$_pi_a; PI_NUM_B=$_pi_b; PI_NUM_P=$_pi_p
 		if ! si_bootable "$_pi_n" "$_pi_a" && ! si_bootable "$_pi_n" "$_pi_b"; then
 			PI_BROKEN="neither kernel partition has boot flags that start it"
@@ -390,12 +390,19 @@ perch_installed() { # sets PI_*; returns 0 when an internal disk holds a valid P
 	return 1
 }
 
+# Whether this stick's Perch can replace the installed one without erasing: it is a newer version, or
+# another build of the same version (its bundle has another name).
+si_can_update() { # needs PI_*
+	_cu_v=$(si_own_version)
+	[ "$(si_vercmp "$_cu_v" "$PI_VERSION")" = 1 ] && return 0
+	[ "$_cu_v" = "$PI_VERSION" ] && [ "$(pf_own_bundle "$_cu_v")" != "$PI_BUNDLE" ]
+}
+
 install_offer() { # prints "install", "update OLD NEW DISK", "repair DISK", "reinstall", or nothing
 	si_is_usb "$OWN_DISK" || return 0
 	if perch_installed; then
 		[ -z "$PI_BROKEN" ] || { echo "repair $PI_DISK"; return 0; }
-		_io_c=$(si_vercmp "$(si_own_version)" "$PI_VERSION")
-		if [ "$_io_c" = 1 ] && [ -n "$PI_SLOT" ]; then
+		if [ -n "$PI_SLOT" ] && si_can_update; then
 			echo "update $PI_VERSION $(si_own_version) $PI_DISK"
 		else
 			echo reinstall
@@ -659,10 +666,13 @@ update_perch() { # the update from this USB stick; erases nothing; returns 0 whe
 	_u_new=$(si_own_version)
 	perch_installed || { out "Perch is not installed on an internal disk: nothing to update."; return 1; }
 	_u_disk=$PI_DISK; _u_old=$PI_VERSION; _u_slot=$PI_SLOT
-	if [ "$(si_vercmp "$_u_new" "$_u_old")" != 1 ]; then
+	_u_name=$(pf_own_bundle "$_u_new"); _u_oldname=$PI_BUNDLE
+	if ! si_can_update; then
 		out "Perch $_u_old is on $_u_disk and this one is $_u_new: not newer, nothing changed."
 		return 1
 	fi
+	_u_what="$_u_old -> $_u_new"
+	[ "$_u_old" != "$_u_new" ] || _u_what="$_u_new, another build"
 	[ -n "$_u_slot" ] || { out "Cannot tell which kernel slot is active on $_u_disk: nothing changed."; return 1; }
 	if [ "$_u_slot" = A ]; then
 		_u_oth=B; _u_othn=$PI_NUM_B; _u_actn=$PI_NUM_A
@@ -678,15 +688,15 @@ update_perch() { # the update from this USB stick; erases nothing; returns 0 whe
 	rm -rf "$_u_sd" "$_u_dd"
 	mkdir -p "$_u_sd" "$_u_dd" || { si_fail "cannot create $RUN/upd" "Nothing was written."; return 1; }
 	out ""
-	out "Update Perch on $_u_disk: $_u_old -> $_u_new"
+	out "Update Perch on $_u_disk: $_u_what"
 	out "Slot $_u_slot ($_u_old) is not touched. Slot $_u_oth gets the new kernel."
 	outn "Type yes to update: "
 	read_choice ""
 	if [ "$CHOICE" != yes ]; then out "Nothing changed."; return 1; fi
 	si_mount_part "$OWN_DISK" "$SI_SRC_P" "$_u_sd" ro ||
 		{ si_fail "this USB's PERCH partition cannot be read" "Nothing was written."; return 1; }
-	_u_sq=$_u_sd/perch/tools-$_u_new.sqfs
-	_u_mf=$_u_sd/perch/tools-$_u_new.manifest
+	_u_sq=$_u_sd/perch/$_u_name.sqfs
+	_u_mf=$_u_sd/perch/$_u_name.manifest
 	if [ ! -f "$_u_sq" ] || [ "$(si_manifest_version "$_u_mf")" != "$_u_new" ]; then
 		si_umount "$_u_sd"
 		si_fail "this USB has no complete bundle for Perch $_u_new" "Nothing was written."
@@ -729,15 +739,15 @@ update_perch() { # the update from this USB stick; erases nothing; returns 0 whe
 	   [ "$(si_filehash "$_u_mf")" != "$(si_filehash "$_u_dd/perch/.new.manifest")" ]; then
 		si_upd_abort "the bundle copies on PERCH do not match their source (sha256)"; return 1
 	fi
-	mv "$_u_dd/perch/.new.sqfs" "$_u_dd/perch/tools-$_u_new.sqfs" &&
-	mv "$_u_dd/perch/.new.manifest" "$_u_dd/perch/tools-$_u_new.manifest" ||
+	mv "$_u_dd/perch/.new.sqfs" "$_u_dd/perch/$_u_name.sqfs" &&
+	mv "$_u_dd/perch/.new.manifest" "$_u_dd/perch/$_u_name.manifest" ||
 		{ si_upd_abort "naming the new bundle on PERCH failed"; return 1; }
 	# perch/current stays: the new Perch loads its own version's bundle and makes it current once its
 	# menu is up (set_current in init)
-	for _u_f in "$_u_dd"/perch/tools-*; do # older bundles go; the old and the new version stay
+	for _u_f in "$_u_dd"/perch/tools-*; do # older bundles go; the one in use and the new one stay
 		[ -e "$_u_f" ] || continue
 		case ${_u_f##*/} in
-			tools-"$_u_old".*|tools-"$_u_new".*) continue;;
+			"$_u_oldname".sqfs|"$_u_oldname".manifest|"$_u_name".sqfs|"$_u_name".manifest) continue;;
 		esac
 		rm -f "$_u_f"
 	done
@@ -753,7 +763,7 @@ update_perch() { # the update from this USB stick; erases nothing; returns 0 whe
 			"Check with cgpt show. Slot $_u_slot holds Perch $_u_old, which should still start."
 		return 1
 	fi
-	log "selfinstall: updated $_u_disk from $_u_old to $_u_new on slot $_u_oth"
+	log "selfinstall: updated $_u_disk from $_u_old ($_u_oldname) to $_u_new ($_u_name) on slot $_u_oth"
 	out ""
 	out "Perch $_u_new is on slot $_u_oth of $_u_disk and is tried at the next start."
 	out "If it does not start, Perch $_u_old on slot $_u_slot starts again."

@@ -39,6 +39,15 @@ struct ps_fb {
 	uint32_t roff, rlen, goff, glen, boff, blen;
 };
 int ps_fb_open(struct ps_fb *fb);       /* 0 on success */
+/* What the kernel says about /dev/fb0 (FBIOGET_VSCREENINFO and _FSCREENINFO), for --fbinfo. */
+struct ps_fb_info {
+	char id[17];
+	uint32_t xres, yres, xvirtual, yvirtual, xoffset, yoffset, bpp, grayscale, line, smem_len, visual;
+	uint32_t bits[4][2];  /* red, green, blue, transparency: offset, length */
+	uint32_t mm_w, mm_h;  /* the panel's size, when the driver says */
+	uint32_t rotate;
+};
+int ps_fb_info(const char *path, struct ps_fb_info *out);  /* 0 on success */
 void ps_fb_push(const struct ps_fb *fb, uint32_t y1, uint32_t y2);  /* rows y1..y2 to the screen, via write() */
 
 /* ---- console: KD graphics mode, always restored ---- */

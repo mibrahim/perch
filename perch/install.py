@@ -600,7 +600,7 @@ def main(argv):
     g.add_argument("--undo", action="store_true", help="switch Perch off and restore the partition")
     g.add_argument("--logs", metavar="DIR", help="copy the logs Perch left in its partition to DIR")
     p.add_argument("--disk", help="whole disk, e.g. /dev/mmcblk0 (default: the one you booted from)")
-    p.add_argument("--kernel", choices=["chromebook", "stable", "backports"],
+    p.add_argument("--kernel", choices=["perch", "chromebook", "stable", "backports"],
                    help="use that image's kpart from out/")
     p.add_argument("--kpart", help="Perch kernel partition file")
     p.add_argument("--current", type=int, help="partition number you booted from, if it cannot be detected")

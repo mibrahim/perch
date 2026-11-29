@@ -79,18 +79,24 @@ def flags(attrs):
     return ((attrs >> 48) & 0xF, (attrs >> 52) & 0xF, (attrs >> 56) & 1)
 
 
-def manifest(version, sqfs):
-    return ("perch-manifest 1\nversion %s\n%s  tools-%s.sqfs\nend\n"
-            % (version, hashlib.sha256(sqfs).hexdigest(), version)).encode()
+def bundle_name(version, build=None):
+    return "tools-%s" % version + (".b%s" % build if build else "")
 
 
-def bundle(version, logs=True, extra=()):
-    """The files of a PERCH partition with one bundle (and, with LOGS, a log area), as {path: bytes}."""
-    sq = b"SQFS-" + version.encode() * 50
+def manifest(version, sqfs, build=None):
+    return ("perch-manifest 1\nversion %s\n%s  %s.sqfs\nend\n"
+            % (version, hashlib.sha256(sqfs).hexdigest(), bundle_name(version, build))).encode()
+
+
+def bundle(version, logs=True, extra=(), build=None):
+    """The files of a PERCH partition with one bundle (and, with LOGS, a log area), as {path: bytes}.
+    BUILD: the bundle is named after that build of the version."""
+    sq = b"SQFS-" + (version + (build or "")).encode() * 50
+    name = bundle_name(version, build)
     files = {
-        "perch/current": ("tools-%s\n" % version).encode(),
-        "perch/tools-%s.sqfs" % version: sq,
-        "perch/tools-%s.manifest" % version: manifest(version, sq),
+        "perch/current": (name + "\n").encode(),
+        "perch/%s.sqfs" % name: sq,
+        "perch/%s.manifest" % name: manifest(version, sq, build),
         "perch/settings.txt": b"timeout=5\n",
     }
     if logs:
@@ -189,14 +195,14 @@ class SelfInstallTest(unittest.TestCase):
             f.write(tar_bytes(files))
         return path
 
-    def build_src(self, version="0.1.0", kern_data=None, with_iso=True):
+    def build_src(self, version="0.1.0", kern_data=None, with_iso=True, build=None):
         """The USB stick: kernel (priority 15, successful 1), PERCH (bundle of VERSION), DEBIAN-ISO."""
         kern = self.rand(K * SECT, "kern.bin")
         if kern_data is not None:
             with open(kern, "wb") as f:
                 f.write(kern_data)
         iso = self.rand(I * SECT, "iso.bin")
-        perch = self.write_tar(bundle(version), "perch.tar")
+        perch = self.write_tar(bundle(version, build=build), "perch.tar")
         g = [str(uuid.uuid4()) for _ in range(3)]
         write_gpt_image(self.src, [
             dict(name="PERCH-KERN", type=KERNEL, guid=g[0], start=2048, size=K,
@@ -220,14 +226,14 @@ class SelfInstallTest(unittest.TestCase):
             f.seek((TGT_SECTORS - 4096) * SECT)
             f.write(b"\x66" * (4056 * SECT))                         # and at the end
 
-    def build_installed_target(self, version, slot_a=(2, 0, 1), slot_b=(0, 0, 0), a_data=None):
+    def build_installed_target(self, version, slot_a=(2, 0, 1), slot_b=(0, 0, 0), a_data=None, build=None):
         """An internal disk with Perch of VERSION installed (kernel A active, B empty)."""
         kern_a = self.rand(K * SECT, "a.bin")
         if a_data is not None:
             with open(kern_a, "wb") as f:
                 f.write(a_data)
         iso = self.rand(I * SECT, "iso_t.bin")
-        perch = self.write_tar(bundle(version, extra=("0.0.0",) if version == "0.0.1" else ()), "pt.tar")
+        perch = self.write_tar(bundle(version, extra=("0.0.0",) if version == "0.0.1" else (), build=build), "pt.tar")
         write_gpt_image(self.tgt, [
             dict(name="PERCH-KERN-A", type=KERNEL, guid=str(uuid.uuid4()), start=2048, size=K,
                  attrs=cros_attrs(*slot_a), data=kern_a),
@@ -565,6 +571,53 @@ class SelfInstallTest(unittest.TestCase):
         self.assertEqual(self.slot_flags(), ((1, 0, 1), (0, 0, 0)))
         out = self.run_ash("echo OFFER=$(install_offer)\n", version="0.1.0 (kukui)")
         self.assertIn("OFFER=update 0.0.1 0.1.0 mmcblk0", out)
+
+    # ---------------------------------------------------------------- two builds of one version
+    def stick_build(self, build):
+        """PF_BUNDLE_FILE as the initramfs of that build of the stick has it."""
+        path = os.path.join(self.tmp, "perch-bundle")
+        with open(path, "w") as f:
+            f.write(bundle_name("0.2.0", build) + "\n")
+        return "PF_BUNDLE_FILE=%s\n" % path
+
+    def test_another_build_of_the_same_version_is_offered_as_an_update(self):
+        self.sysfs_default()
+        self.build_src("0.2.0", build="22222222")
+        for installed, want in (("11111111", "update 0.2.0 0.2.0 mmcblk0"),  # an older build
+                                (None, "update 0.2.0 0.2.0 mmcblk0"),        # one without a name of its own
+                                ("22222222", "reinstall")):                  # this very build
+            with self.subTest(installed=installed):
+                self.build_installed_target("0.2.0", build=installed)
+                out = self.run_ash("echo OFFER=$(install_offer)\n", version="0.2.0 (test, build 22222222)",
+                                   extra=self.stick_build("22222222"))
+                self.assertIn("OFFER=" + want + "\n", out)
+
+    def test_an_update_between_builds_keeps_the_old_bundle_for_the_old_kernel(self):
+        self.sysfs_default()
+        self.build_src("0.2.0", kern_data=fake_kpart(K * SECT, "perch.kpart=%U", seed=2), build="22222222")
+        self.build_installed_target("0.2.0", slot_a=(2, 0, 1), build="11111111",
+                                    a_data=fake_kpart(K * SECT, "perch.kpart=%U", seed=1))
+        old = bundle("0.2.0", build="11111111")
+        out = self.run_ash("update_perch; echo RC=$?\n", stdin="yes\n", version="0.2.0 (test, build 22222222)",
+                           extra=self.stick_build("22222222"))
+        self.assertIn("0.2.0, another build", out)
+        self.assertIn("RC=0", out)
+        self.assertEqual(self.slot_flags(), ((1, 0, 1), (2, 1, 0)))
+        perch_dir = os.path.join(untar(region(self.tgt, 18432, P), os.path.join(self.tmp, "u_perch")), "perch")
+        self.assertEqual(text(os.path.join(perch_dir, "current")), "tools-0.2.0.b11111111\n")
+        for build in ("11111111", "22222222"):
+            name = bundle_name("0.2.0", build)
+            self.assertEqual(read_bytes(os.path.join(perch_dir, name + ".sqfs")),
+                             bundle("0.2.0", build=build)["perch/%s.sqfs" % name], build)
+        self.assertEqual(read_bytes(os.path.join(perch_dir, "tools-0.2.0.b11111111.manifest")),
+                         old["perch/tools-0.2.0.b11111111.manifest"])
+        # the new slot never reaches its menu: the old one starts and the stick offers the update again
+        with mock.patch.object(fakefw, "extract", lambda *a: ("kimg", "initrd", "perch.kpart=%U")):
+            self.assertEqual(fakefw.boot(self.tgt, os.path.join(self.tmp, "fw")).num, 2)
+        self.assertEqual(self.start(), 1)
+        out = self.run_ash("echo OFFER=$(install_offer)\n", version="0.2.0 (test, build 22222222)",
+                           extra=self.stick_build("22222222"))
+        self.assertIn("OFFER=update 0.2.0 0.2.0 mmcblk0", out)
 
     # ---------------------------------------------------------------- the lite stick
     def test_install_from_a_lite_stick_makes_the_usual_slots_and_no_iso(self):
