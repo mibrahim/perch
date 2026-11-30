@@ -389,6 +389,48 @@ class MenuTest(unittest.TestCase):
         self.assertNotIn("Built in", out)
         self.assertTrue(any("Install Debian 13 (USB stick)" in x for x in out), out)
 
+    def add_iso_partition(self, disk, part, num, gpt, info, grub):
+        """An ISO partition PART (GPT name GPT) on DISK, with its contents mounted at PERCH_MNT/PART."""
+        d = os.path.join(self.dev, DISKS[disk][0], "block", disk, part)
+        self.write(os.path.join(d, "partition"), "%d\n" % num)
+        self.write(os.path.join(d, "size"), "2000000\n")
+        self.write(os.path.join(d, "uevent"), "PARTNAME=%s\n" % gpt)
+        os.symlink(d, os.path.join(self.sys, part))
+        m = os.path.join(self.mnt, part)
+        self.write(os.path.join(m, ".disk", "info"), info)
+        self.write(os.path.join(m, "boot", "grub", "grub.cfg"), grub)
+        self.kernels(m, grub)
+        with open(self.blkid, "a") as f:
+            f.write("%s iso9660 - pu-%s %s\n" % (part, part, gpt))
+
+    def test_perch_isos_on_own_disk_are_built_in(self):
+        # Perch runs from sdb: its DEBIAN-ISO and a PERCH-ISO (Ubuntu) are built in; the PERCH-ISO on the SD card
+        # (mmcblk1) is listed under the SD card only
+        self.build_machine()
+        self.add_iso_partition("sdb", "sdb4", 4, "PERCH-ISO", DISK_INFO_UBUNTU, GRUB_UBUNTU_ISO)
+        self.add_iso_partition("mmcblk1", "mmcblk1p2", 2, "PERCH-ISO", DISK_INFO_UBUNTU, GRUB_UBUNTU_ISO)
+        entries = self.ash('scan\nfor f in $RUN/e/*; do . "$f"; case $GPTNAME in DEBIAN-ISO|PERCH-ISO*) '
+                           'echo "$SRC $GPTNAME $DRV";; esac; done\n').splitlines()
+        self.assertEqual(sorted(set(entries)), ["mmcblk1p2 PERCH-ISO sd", "sdb3 DEBIAN-ISO builtin",
+                                                "sdb4 PERCH-ISO builtin"])
+        out = self.ash("scan\nmenu\n").split("\n")
+        built = []
+        for line in out[out.index("Built in") + 1:]:
+            if not line.startswith("  ") or "More..." in line:
+                break
+            built.append(line)
+        self.assertEqual(len(built), 2, out)
+        self.assertTrue(any("Install Debian 13" in x for x in built), built)
+        self.assertTrue(any("Install Ubuntu 26.04" in x for x in built), built)
+
+    def test_an_iso_without_disk_info_is_named_by_its_volume_label(self):
+        with open(self.blkid, "a") as f:
+            f.write("sdd iso9660 - - OTHERLINUX-42\n")
+        body = ('mkdir -p "$PERCH_MNT/sdd" "$PERCH_MNT/sde"\n'
+                'for p in sdd sde; do echo "$(inst_name "$PERCH_MNT/$p") / $(iso_label "$PERCH_MNT/$p")"; done\n')
+        self.assertEqual(self.ash(body).splitlines(),
+                         ["Install OTHERLINUX-42 / OTHERLINUX-42", "Install ISO / ISO"])
+
     def test_additions_are_appended_after_the_installer_initramfs(self):
         for name, text in (("initrd", "INITRD"), ("di-keep.gz", "KEEP"), ("di-media.gz", "MEDIA")):
             self.write(os.path.join(self.tmp, name), text)

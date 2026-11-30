@@ -33,9 +33,12 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 | Repair, the lite image, the large countdown, log capture (`g`) | works |
 | Rescue login, from the stick and from the internal drive | works |
 
-**0.2.0, now in this source tree, has not run on any Chromebook yet.** It replaces the third-party kernel
-with Perch's own, one for the arm64 Chromebooks listed below ([kernel/README.md](kernel/README.md)). So far
-it has run only in QEMU. Everything in the table above was tested with 0.1.x.
+**0.2.0, now in this source tree, has had a first test on the HP 11a.** It replaces the third-party kernel
+with Perch's own, one for the arm64 Chromebooks listed below ([kernel/README.md](kernel/README.md)). Started
+from a USB stick, it drew the graphical menu, the built-in keyboard worked, and it started the Debian 13
+(kernel 6.12) installed on the eMMC, up to the graphical login. Installing, updating, repair, starting from
+the internal disk and the installers have not been tried with 0.2.0 on a Chromebook; everything in the table
+above was tested with 0.1.x.
 
 Plans and design: [designdocs/PLAN.md](designdocs/PLAN.md); the first hardware experiments: [designdocs/PHASE0.md](designdocs/PHASE0.md).
 
@@ -78,7 +81,7 @@ know your results, whether it worked or not.
 
 | Family | Chip | Example models | Kernel support | Tested |
 |---|---|---|---|---|
-| kukui | MediaTek MT8183 | HP Chromebook 11a, Lenovo IdeaPad Duet | Perch's kernel 6.18 | **works** with 0.1.x (HP 11a: Perch, Debian 13); 0.2.0 and the Duet not yet |
+| kukui | MediaTek MT8183 | HP Chromebook 11a, Lenovo IdeaPad Duet | Perch's kernel 6.18 | **works** with 0.1.x (HP 11a: Perch, Debian 13); 0.2.0 on the 11a: stick, menu, keyboard, starting Debian 13; Duet not yet |
 | oak / elm | MediaTek MT8173 | Acer Chromebook R13 | Perch's kernel 6.18 | not yet |
 | gru | Rockchip RK3399 | Samsung Chromebook Plus, Asus Chromebook Flip C101PA (not the scarlet tablets: no picture) | Perch's kernel 6.18 | not yet |
 | trogdor | Qualcomm SC7180 | Lenovo IdeaPad Duet 5, HP Chromebook x2 11 | Perch's kernel 6.18 | not yet |
@@ -183,6 +186,22 @@ image, but carries no Debian installer: installing a Linux then needs an install
 The internal drive gets the same partition sizes as from the full image, so either kind of stick can
 update it later.
 
+**More installers on the stick:** `--additional-iso PATH` adds any installer ISO you choose beside the Debian
+one. The path may be relative.
+
+```bash
+bin/perch build --additional-iso ./otherlinux-42-arm64.iso
+```
+
+This makes `out/perch-0.2.0-arm64-otherlinux.img` (the name is the ISO file name's first part): the Debian
+installer as before (partition `DEBIAN-ISO`) and your ISO after it (partition `PERCH-ISO`). Repeat the option
+for more (`PERCH-ISO-2`, and so on). The menu lists each under **Built in**, named after the ISO itself
+(its `.disk/info`, else its volume label). The stick needs room for all of them. `--iso PATH` instead
+*replaces* the Debian installer. Perch lists an ISO's installer only if it finds a `boot/grub/grub.cfg` or a
+kernel in it, and whether that installer then starts and finds its media depends on the ISO: Debian's and
+Ubuntu's have been tried. Perch helps only the bundled Debian installer find its media on an internal disk, so
+a second Debian ISO added this way is for use from the stick.
+
 ### 4. Boot Perch
 
 Plug the stick into the Chromebook, power on, and press **Ctrl+U** at the "OS verification is off"
@@ -195,13 +214,17 @@ an item's other choices. **More...** holds rescue, settings, information, reboot
 
 ### 5. Install Perch to the internal disk
 
-Choose **Install Perch to this Chromebook**. Perch shows the internal disk and what is on it, and asks you
-to type `ERASE` and then `yes`. **This erases the whole internal disk, ChromeOS included.**
+Choose **Install Perch to this Chromebook**. Perch first asks what to put on the internal disk beside itself:
+one of the installers on the stick (the Debian one is the default when it fits; press Enter) or **Perch only**,
+for a small eMMC or when you will install from a USB stick anyway. At most one installer is copied. Perch alone
+needs a disk of about 1.3 GiB, with the Debian installer about 2 GiB (1 GiB of that is kept spare). Then Perch
+shows the disk and what is on it, and asks you to type `ERASE` and then `yes`. **This erases the whole
+internal disk, ChromeOS included.**
 
 ![The warning: the disk, its partitions, the new layout, and the request to type ERASE](designdocs/screenshots/v0-install-warning.png)
 
-Perch writes two kernel partitions (one for later updates), its data partition and the Debian installer,
-checks every copy, and leaves the rest of the disk free for your Linux.
+Perch writes two kernel partitions (one for later updates), its data partition and, if you chose one, the
+installer, checks every copy, and leaves the rest of the disk free for your Linux.
 
 ![Progress, checks and the request to remove the stick](designdocs/screenshots/v0-install-done.png)
 
@@ -212,7 +235,8 @@ from the internal disk; the stick is no longer needed:
 
 **Updating Perch later:** boot a stick with a newer Perch (from 0.2.0 also a rebuilt one of the same
 version); the menu offers "Update Perch on this Chromebook". It erases nothing: the new Perch goes to the
-second kernel partition, is tried once, and the old one starts again if it fails.
+second kernel partition, is tried once, and the old one starts again if it fails. Update and Repair never add
+or remove an installer partition: what the internal disk got at install time stays.
 
 ### 6. Install your Linux
 

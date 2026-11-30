@@ -29,12 +29,18 @@ def flavours(choice, board):
 
 def cmd_build(a):
     a.board = board_for(a.kernel, a.board)
+    # relative paths are resolved here; a missing file or a non-ISO is refused before any build work
+    additional = [os.path.abspath(p) for p in a.additional_iso or []]
+    for p in additional:
+        if not os.path.isfile(p):
+            raise SystemExit("--additional-iso: no such file: %s" % p)
+        image.check_iso(p)
     for f in flavours(a.kernel, a.board):
         try:
             build_mod.build(board=a.board, flavour=f, out_dir=a.out, kernel_compression=a.kernel_compression,
                             refresh=a.refresh, cmdline_extra=a.cmdline, allow_large=a.allow_large_kernel,
                             iso=a.iso and os.path.abspath(a.iso), no_iso=a.no_iso, dtb_variant=a.dtb,
-                            lite=a.lite)
+                            lite=a.lite, additional_isos=additional)
         except build_mod.KernelTooLarge as e:
             if a.kernel != "all":
                 raise
@@ -105,6 +111,10 @@ def main(argv=None):
     b.add_argument("--iso", help="put this installer ISO on the image as partition 3, named PERCH-ISO "
                                  "(instead of the bundled Debian installer; the image gets the ISO's "
                                  "first name part, e.g. ...-debian.img)")
+    b.add_argument("--additional-iso", action="append", metavar="PATH",
+                   help="adds this installer ISO after the bundled Debian installer, repeatable; partitions "
+                        "PERCH-ISO, PERCH-ISO-2, ...; the image is named after the ISO file's first name part "
+                        "(not with --iso, --no-iso or --lite)")
     b.add_argument("--no-iso", action="store_true",
                    help="leave the installer ISO off the image (2 partitions; the image is named ...-noiso)")
     b.add_argument("--lite", action="store_true",

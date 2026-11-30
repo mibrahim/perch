@@ -424,8 +424,10 @@ add_entry() { # TITLE KIND KERNEL INITRD DTB ARGS SRC [MENU: ID of the innermost
 		else _ae_rp=$(root_of "$7" "$6"); _ae_k="sys:$_ae_rp"; fi;;
 	esac
 	_ae_drv=$(drive_of "$_ae_rp")
-	# "Built in" is the ISO beside the Perch that is running; another drive's DEBIAN-ISO is listed under it
-	[ "$_ae_k" = "inst:$7" ] && [ "$_ae_g" = DEBIAN-ISO ] && [ "$(disk_of "$_ae_rp")" = "$OWN_DISK" ] &&
+	# "Built in" is an ISO beside the Perch that is running (DEBIAN-ISO, PERCH-ISO, PERCH-ISO-2, ...);
+	# another drive's ISO is listed under its drive
+	_ae_iso=0; case $_ae_g in DEBIAN-ISO|PERCH-ISO|PERCH-ISO-[0-9]*) _ae_iso=1;; esac
+	[ "$_ae_k" = "inst:$7" ] && [ "$_ae_iso" = 1 ] && [ "$(disk_of "$_ae_rp")" = "$OWN_DISK" ] &&
 		_ae_drv=builtin
 	_ae_id=""; [ -n "$_ae_k" ] && _ae_id=$(partuuid "$_ae_rp")
 	_ae_num=$(cat "$SYSBLK/$_ae_rp/partition" 2>/dev/null)

@@ -146,6 +146,21 @@ def image_tag(iso_tag, variant, standard):
     return "-".join(p for p in (iso_tag, dtb_tag(variant, standard)) if p) or None
 
 
+def iso_name_part(path):
+    """The first name part of an installer ISO's file name: "otherlinux-42-arm64.iso" gives "otherlinux"."""
+    return re.match(r"[a-z0-9]*", os.path.basename(path).lower()).group(0) or "iso"
+
+
+def additional_iso_plan(paths):
+    """(GPT name, path) for each --additional-iso, in order: PERCH-ISO, PERCH-ISO-2, PERCH-ISO-3, ..."""
+    return [("PERCH-ISO" if i == 0 else "PERCH-ISO-%d" % (i + 1), p) for i, p in enumerate(paths)]
+
+
+def iso_sectors(nbytes):
+    """Sectors of an ISO partition: the ISO's size rounded up to whole MiB."""
+    return (nbytes + (1 << 20) - 1) // (1 << 20) * 2048
+
+
 def find_dtb(dtbdir, name):
     """A device tree of this name in a kernel's dtb directory: flat (the chromebook kernel) or in a
     vendor folder (Debian's mediatek/...). None when there is none."""
@@ -278,8 +293,14 @@ def make_perch_partition(work, version, trees, kexec, busybox, epoch, log=log, s
 
 
 def build(board="chromebooks", flavour=None, out_dir=None, kernel_compression="lz4", refresh=False,
-          cmdline_extra="", allow_large=False, iso=None, no_iso=False, dtb_variant=None, lite=False):
+          cmdline_extra="", allow_large=False, iso=None, no_iso=False, dtb_variant=None, lite=False,
+          additional_isos=None):
     t0 = time.time()
+    additional_isos = list(additional_isos or [])
+    if additional_isos and (iso or no_iso or lite):
+        raise SystemExit("--additional-iso cannot be used with --iso, --no-iso or --lite")
+    # checked now, before the long build: each additional ISO is one partition after the installer's
+    additional = [(name, path, image.check_iso(path)) for name, path in additional_iso_plan(additional_isos)]
     version = perch_version()
     flavour = flavour or default_kernel(board)
     standard = standard_dtb(board, flavour)
@@ -300,12 +321,14 @@ def build(board="chromebooks", flavour=None, out_dir=None, kernel_compression="l
         image.check_iso(iso)
         iso_path = iso
         # "debian-13.8.0-arm64-netinst.iso" gives images named ...-debian
-        iso_tag = re.match(r"[a-z0-9]*", os.path.basename(iso).lower()).group(0) or "iso"
+        iso_tag = iso_name_part(iso)
     else:
         try:
             iso_path = debiso.get(os.path.join(REPO, "cache"))
         except debiso.IsoError as e:
             raise SystemExit(str(e))
+        # the additional ISOs' file names name the image: otherlinux-42.iso gives ...-arm64-otherlinux.img
+        iso_tag = "-".join(iso_name_part(path) for _, path, _ in additional) or None
     if dtb_variant != "stock":
         rules_file = dtb_rules(board, dtb_variant)
         if not os.path.exists(rules_file):
@@ -552,7 +575,7 @@ def build(board="chromebooks", flavour=None, out_dir=None, kernel_compression="l
     if iso_path:
         # a third partition holding the ISO as it is: Perch and the installer mount it from there
         iso_bytes = image.check_iso(iso_path)
-        iso_s = (iso_bytes + (1 << 20) - 1) // (1 << 20) * 2048
+        iso_s = iso_sectors(iso_bytes)
         pname = "PERCH-ISO" if iso else "DEBIAN-ISO"
         parts.append({"name": pname, "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
                       "start": end, "size": iso_s, "data": iso_path})
@@ -562,6 +585,16 @@ def build(board="chromebooks", flavour=None, out_dir=None, kernel_compression="l
         log("partition 3: %s as %s (%.0f MiB)" % (os.path.basename(iso_path), pname, iso_bytes / 1048576))
     else:
         log("no installer ISO on this image")
+    additional_infos = []
+    for pname, path, nbytes in additional:
+        n = len(parts) + 1
+        size_s = iso_sectors(nbytes)
+        parts.append({"name": pname, "type": image.BASIC_DATA_GUID, "guid": str(uuid.uuid4()),
+                      "start": end, "size": size_s, "data": path})
+        end += size_s
+        additional_infos.append({"file": os.path.basename(path), "bytes": nbytes,
+                                 "sha256": debs.sha256_file(path), "partition": pname})
+        log("partition %d: %s as %s (%.0f MiB)" % (n, os.path.basename(path), pname, nbytes / 1048576))
     size = (end + 2048) * 512
     image.write_gpt_image(img, parts, size)
     show = subprocess.run(["cgpt", "show", img], capture_output=True, text=True)
@@ -587,6 +620,7 @@ def build(board="chromebooks", flavour=None, out_dir=None, kernel_compression="l
     info["bundle"] = {"name": bun["name"], "version": bun["version"], "sqfs_bytes": bun["sqfs_bytes"],
                       "sqfs_sha256": bun["sqfs_sha256"], "files": bun["contents"]}
     info["iso"] = iso_info
+    info["isos"] = ([iso_info] if iso_info else []) + additional_infos  # every ISO, in partition order
     info["partitions"] = [{"num": i + 1, "name": p["name"], "start": p["start"], "size": p["size"]}
                           for i, p in enumerate(parts)]
     with open(os.path.join(out_dir, image.image_name(flavour, "json", tag)), "w") as f:

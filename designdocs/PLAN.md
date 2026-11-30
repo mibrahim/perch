@@ -166,8 +166,13 @@ tools.
 
 | Drive | 1 | 2 | 3 | 4 | then |
 |---|---|---|---|---|---|
-| USB | `PERCH-KERN` | `PERCH` | `DEBIAN-ISO` (netinst) | | |
-| Internal disk | `PERCH-KERN-A` | `PERCH-KERN-B` (update slot, try once) | `PERCH` | `DEBIAN-ISO` | free for the user's Linux |
+| USB | `PERCH-KERN` | `PERCH` | `DEBIAN-ISO` (netinst) | `PERCH-ISO`, `PERCH-ISO-2`, ... (`--additional-iso`) | |
+| Internal disk | `PERCH-KERN-A` | `PERCH-KERN-B` (update slot, try once) | `PERCH` | the one installer chosen at install time, or none | free for the user's Linux |
+
+The installer on the internal disk is a choice made when Perch is installed ("Perch only" or "Perch with" one
+of the stick's installers; Debian's is the default when it fits). It keeps its partition name. Update and
+Repair never add or remove such a partition. The Debian installer's media search is helped for `DEBIAN-ISO`
+only.
 
 **Two images: `perch-arm64.img` and `perch-armhf.img`.** 64-bit and 32-bit ARM Chromebooks need different
 kernels and a different kernel-partition format, so one image cannot cover both.
@@ -355,7 +360,7 @@ Debian arm64 container/VM; decide in phase 2.
 |---|---|---|
 | **Unit** | every change | `python3 -m unittest discover -s test` (about 3 minutes) |
 | **Core** | every minor release: each image handed to a user | the unit tests and the QEMU stages `usb`, `handover`, `install`, `internal`: `python3 -m perch.v0test --core` (after `bin/perch build`; `--image` for another one) |
-| **Area** | with a minor release, for each area it changed | self-install, update, boot flags or partition table: `states` and `repair`; installer additions or handover to an installer: the Debian install concerned (`debian`, `debian-stick`, `debian-perch-stick`); the log capture (letter `g`): `capture` |
+| **Area** | with a minor release, for each area it changed | self-install, update, boot flags or partition table: `states` and `repair`; installer additions or handover to an installer: the Debian install concerned (`debian`, `debian-stick`, `debian-perch-stick`); the stick's installer partitions: `media` (the Debian installer reads its media); the install onto a small disk: `install`, `internal`, `states` with `--internal-mib 1600`; the log capture (letter `g`): `capture` |
 | **Full** | every major release | core, `repair`, `states` (with `--newer-image`), `debian`, `boot-debian`, `debian-stick`, `debian-perch-stick`, `capture`, and the 16 scenarios of `bin/perch test` |
 
 The core tier includes a handover of its own (`handover`, from 0.2.0): Perch starts the Debian installer on
@@ -383,7 +388,8 @@ Several changes are gathered into one minor release rather than running QEMU for
    settings and logs. Perch finds it beside its own kernel partition by GPT name. Missing or damaged:
    the text menu, with the reason.
 2. **Install Perch to this Chromebook** from the menu: lists the internal disk and what will be erased, asks
-   for `ERASE`, writes `PERCH-KERN-A`, `PERCH-KERN-B`, `PERCH` and `DEBIAN-ISO`, leaves the rest free,
+   for `ERASE`, writes `PERCH-KERN-A`, `PERCH-KERN-B`, `PERCH` and the chosen installer (if any), leaves the
+   rest free,
    checks every copy by SHA256 and sets both kernel slots successful (A before B). With a newer stick:
    update in the other slot, "try once", without erasing anything.
 3. **Boot from the internal disk** without the stick: menu, disk scan, boot what is found; the running

@@ -514,5 +514,157 @@ class CoreTier(Tmp):
         self.assertTrue(os.path.exists(self.path("w/b-c.log")))
 
 
+class InstallerLayout(Tmp):
+    """Disks made with the names of the v0 layout: the stick's installers and the internal disk's (no cgpt needed)."""
+
+    def make(self, name, parts):
+        """parts: (name, type, sectors, attrs or None) in order; the partitions follow one another."""
+        out, start = [], 2048
+        for i, (pn, typ, size, attrs) in enumerate(parts):
+            d = {"name": pn, "type": typ, "guid": "%08x-0000-4000-8000-%012x" % (0x7000 + i, i + 1),
+                 "start": start, "size": size}
+            if attrs is not None:
+                d["attrs"] = attrs
+            out.append(d)
+            start += size
+        p = self.path(name)
+        image.write_gpt_image(p, out, 64 * MiB)
+        return p
+
+    def stick(self, name, isos):
+        """A stick with PERCH-KERN, PERCH and the installers isos (sizes: 2048, 4096, then 1024 each)."""
+        parts = [("PERCH-KERN", KERNEL, 2048, None), ("PERCH", DATA, 4096, None)]
+        parts += [(n, DATA, 1024, None) for n in isos]
+        return self.make(name, parts)
+
+    def internal(self, name, isos):
+        """The internal disk after Install Perch: the two kernels (A=2/0/1, B=1/0/1), PERCH and the installers."""
+        parts = [("PERCH-KERN-A", KERNEL, 2048, image.cros_attrs(2, 0, 1)),
+                 ("PERCH-KERN-B", KERNEL, 2048, image.cros_attrs(1, 0, 1)), ("PERCH", DATA, 4096, None)]
+        parts += [(n, DATA, 1024, None) for n in isos]
+        return self.make(name, parts)
+
+    def test_iso_partitions_in_gpt_order(self):
+        p = self.stick("s.img", ["PERCH-ISO-2", "DEBIAN-ISO", "PERCH-ISO"])
+        self.assertEqual(v0test.iso_partitions(p), ["PERCH-ISO-2", "DEBIAN-ISO", "PERCH-ISO"])
+        self.assertTrue(v0test.has_installer(p))
+
+    def test_other_names_are_not_installers(self):
+        p = self.make("n.img", [("PERCH-KERN", KERNEL, 2048, None), ("PERCH", DATA, 4096, None),
+                                ("PERCH-ISOX", DATA, 1024, None), ("DEBIAN-ISO-OLD", DATA, 1024, None)])
+        self.assertEqual(v0test.iso_partitions(p), [])
+        self.assertFalse(v0test.has_installer(p))
+
+    def test_perch_iso_alone_is_an_installer(self):
+        p = self.stick("p.img", ["PERCH-ISO"])
+        self.assertEqual(v0test.iso_partitions(p), ["PERCH-ISO"])
+        self.assertTrue(v0test.has_installer(p))
+
+    def test_layout_with_perch_alone(self):
+        usb = self.stick("u.img", [])
+        good = self.internal("i.img", [])
+        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0, iso=None), [])
+        # a stick without installers expects none by default either
+        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0), [])
+        # with a stick's installer, Perch alone is wrong when the default is DEBIAN-ISO
+        usb_iso = self.stick("u2.img", ["DEBIAN-ISO"])
+        self.assertEqual(v0test.check_install_layout(good, usb_iso, 0, 0, iso=None), [])
+        self.assertTrue(v0test.check_install_layout(good, usb_iso, 0, 0))
+
+    def test_layout_with_several_installers_on_the_stick(self):
+        usb = self.stick("u.img", ["DEBIAN-ISO", "PERCH-ISO", "PERCH-ISO-2"])
+        good = self.internal("i.img", ["PERCH-ISO-2"])
+        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0, iso="PERCH-ISO-2"), [])
+        problems = v0test.check_install_layout(good, usb, 0, 0, iso="PERCH-ISO")
+        self.assertTrue(problems, "PERCH-ISO is not on the internal disk")
+
+    def test_installer_size_is_checked(self):
+        usb = self.stick("u.img", ["PERCH-ISO-2"])
+        bad = self.make("b.img", [("PERCH-KERN-A", KERNEL, 2048, image.cros_attrs(2, 0, 1)),
+                                  ("PERCH-KERN-B", KERNEL, 2048, image.cros_attrs(1, 0, 1)),
+                                  ("PERCH", DATA, 4096, None), ("PERCH-ISO-2", DATA, 2048, None)])
+        problems = v0test.check_install_layout(bad, usb, 0, 0, iso="PERCH-ISO-2")
+        self.assertTrue(any("PERCH-ISO-2" in p and "2048 sectors, want 1024" in p for p in problems), problems)
+
+
+QUESTION = ("Choose what to install on /dev/vda:\n"
+            "  1) Perch with the Debian 13.8.0 netinst installer (default)\n"
+            "  2) Perch only\n"
+            "Choose by number [1]: ")
+QUESTION_TOO_LARGE = ("Choose what to install on /dev/vda:\r\n"
+                      "  Too large for this disk:\r\n"
+                      "    Debian 13.8.0 netinst installer\r\n"
+                      "  1) Perch only (default)\r\n"
+                      "Choose by number [1]: ")
+
+
+class InstallQuestion(unittest.TestCase):
+    def test_default_is_the_debian_installer(self):
+        default, options, too_large = v0test.parse_install_question(QUESTION)
+        self.assertEqual(default, "DEBIAN-ISO")
+        self.assertEqual(options, [("1", "Perch with the Debian 13.8.0 netinst installer (default)"),
+                                   ("2", "Perch only")])
+        self.assertEqual(too_large, [])
+
+    def test_default_is_perch_only_when_the_installer_is_too_large(self):
+        default, options, too_large = v0test.parse_install_question(QUESTION_TOO_LARGE)
+        self.assertIsNone(default)
+        self.assertEqual(options, [("1", "Perch only (default)")])
+        self.assertEqual(too_large, ["Debian 13.8.0 netinst installer"])
+
+    def test_a_question_without_default_is_refused(self):
+        with self.assertRaises(ValueError):
+            v0test.parse_install_question("  1) Perch only\nChoose by number [1]: ")
+
+
+class BuiltInRows(unittest.TestCase):
+    def test_rows_under_built_in(self):
+        view = ("  1) Debian 13\nBuilt in\n  2) Install Debian 13  (m1: more)\n"
+                "  3) Install Other 2.0  (m2: more)\n  m) More...\nChoose: ")
+        self.assertEqual(v0test.built_in_rows(view), ["2) Install Debian 13  (m1: more)",
+                                                      "3) Install Other 2.0  (m2: more)"])
+
+    def test_an_installer_without_a_submenu_counts(self):
+        view = "Built in\r\n  2) Install Debian 13  (m1: more)\r\n  8) Install Other 2.0\r\n  m) More...\r\n"
+        self.assertEqual(len(v0test.built_in_rows(view)), 2)
+
+    def test_no_built_in_heading_no_rows(self):
+        self.assertEqual(v0test.built_in_rows("  1) Debian 13\n  m) More...\nChoose: "), [])
+
+
+class UsbMenuKeys(unittest.TestCase):
+    def test_zero_and_one_installer_keep_the_old_sequences(self):
+        self.assertEqual(v0test.usb_menu_keys(0, False), ["down", "ret", "down", "down"])
+        self.assertEqual(v0test.usb_menu_keys(1, True), ["down", "down", "ret", "down", "down", "down"])
+
+    def test_each_installer_is_one_row_more_above_more_only(self):
+        self.assertEqual(v0test.usb_menu_keys(3, True), ["down"] * 4 + ["ret"] + ["down"] * 3)
+        self.assertEqual(v0test.usb_menu_keys(1, False), ["down", "down", "ret", "down", "down"])
+
+
+class RunSettings(Tmp):
+    def test_internal_mib_sets_the_size_of_the_blank_disk(self):
+        img = self.write("p.img", b"stick")
+        r = v0test.Run(self.path("w"), img, None, 4.0, internal_mib=100)
+        v0test.prepare_disks(r)
+        self.assertEqual(os.path.getsize(r.internal), 100 << 20)
+        self.assertEqual(os.path.getsize(r.usb), 5)
+
+    def test_default_internal_disk_is_32_gib(self):
+        r = v0test.Run(self.path("w"), self.write("p.img", b"x"), None, 4.0)
+        self.assertEqual(r.internal_bytes, 32 << 30)
+        self.assertIsNone(r.internal_mib)
+
+
+class MediaCheck(unittest.TestCase):
+    def test_the_network_question_passes_and_media_errors_fail(self):
+        self.assertIsNotNone(re.search(v0test.MEDIA_OK, "Configure the network"))
+        self.assertIsNotNone(re.search(v0test.MEDIA_OK, "Please enter the hostname for this system"))
+        for text in ("No device for installation media", "Load drivers from removable media",
+                     "Detect and mount installation media: failed"):
+            self.assertIsNone(re.search(v0test.MEDIA_OK, text), text)
+            self.assertIsNotNone(re.search(v0test.MEDIA_FAIL, text), text)
+
+
 if __name__ == "__main__":
     unittest.main()

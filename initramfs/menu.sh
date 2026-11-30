@@ -26,19 +26,27 @@ sys_name() { # MOUNT TITLE: "Debian 13" from the root's /etc/os-release (NAME wi
 	if [ -n "$_sn_n" ]; then echo "$_sn_n${_sn_v:+ $_sn_v}"; else echo "$2"; fi
 }
 
-inst_name() { # MOUNT: "Install Debian 13" from the ISO's .disk/info ("Debian GNU/Linux 13.0.0 ..."), else "Install ISO"
+iso_volume() { # PART: the volume label of the ISO filesystem on that partition, if it has one
+	blkid -s LABEL -o value "/dev/$1" 2>/dev/null | head -n 1
+}
+
+# MOUNT (MNT/PART): "Install Debian 13" from the ISO's .disk/info ("Debian GNU/Linux 13.0.0 ..."); without one
+# "Install" and the ISO's volume label, else "Install ISO"
+inst_name() {
 	_in=$(head -n 1 "$1/.disk/info" 2>/dev/null)
 	_in_d=$(echo "$_in" | sed 's/ GNU\/Linux//; s/[- ].*//')
 	_in_v=$(echo "$_in" | sed -n 's/^[^0-9]*\([0-9][0-9.]*[0-9]\).*/\1/p')
-	[ -n "$_in_d" ] || { echo "Install ISO"; return; }
+	[ -n "$_in_d" ] || { _in_l=$(iso_volume "${1##*/}"); echo "Install ${_in_l:-ISO}"; return; }
 	case $_in_d in Debian) _in_v=${_in_v%%.*};; *) _in_v=$(echo "$_in_v" | cut -d. -f1,2);; esac
 	echo "Install $_in_d${_in_v:+ $_in_v}"
 }
 
-iso_label() { # MOUNT: "Debian 13.8.0 netinst", "Ubuntu 26.04.1" from the first line of .disk/info
+# MOUNT: "Debian 13.8.0 netinst", "Ubuntu 26.04.1" from the first line of .disk/info; without one the volume label
+iso_label() {
 	_il=$(head -n 1 "$1/.disk/info" 2>/dev/null)
 	case $_il in *NETINST*) _il_k=" netinst";; *) _il_k="";; esac
 	_il=$(printf '%s\n' "$_il" | sed 's/ - .*//; s/ *"[^"]*"//g; s/ GNU\/Linux//; s/ LTS//; s/ *$//')
+	[ -n "$_il" ] || _il=$(iso_volume "${1##*/}")
 	echo "${_il:-ISO}$_il_k"
 }
 

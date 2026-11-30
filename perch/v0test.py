@@ -4,19 +4,20 @@
 installed beside it, and the fallback and update paths. Run it as
 
     python3 -m perch.v0test [--image IMG] [--newer-image IMG] [--stage NAME]... [--from-stage NAME]
-                            [--install-timeout HOURS] [--work-dir DIR] [--fresh]
+                            [--install-timeout HOURS] [--work-dir DIR] [--fresh] [--internal-mib N]
 
 Stages run in order (a single letter or the name works): usb (a), handover, install (b), internal (c),
-debian (d), boot-debian (e), fallback (f), states (b2). Each one is a separate step; they share the
-disk files in the work directory (default build/test/v0 under the project), so they can run in
-several invocations. A stage that needs an earlier one checks the disks and stops if they are not
+media, debian (d), boot-debian (e), fallback (f), states (b2). "media" runs only when asked for
+(--stage media): the bundled Debian installer must find its installation media. Each one is a separate
+step; they share the disk files in the work directory (default build/test/v0 under the project), so they
+can run in several invocations. A stage that needs an earlier one checks the disks and stops if they are not
 in the state it expects. "states" changes which kernel slot boots, so it runs last by default.
 
 Boots: the kernel and initramfs come from the signed kpart of the boot partition, chosen and
 counted by perch/fakefw.py (a stand-in for the Chromebook firmware on the image file). QEMU is
 "virt" with cortex-a53, virtio-gpu, qemu-xhci with usb-kbd and usb-tablet, user networking, and
-the serial console on stdio. The USB stick is usb-storage; the internal disk is a 32 GiB raw
-sparse file on virtio-blk. Screenshots go through QMP to build/test/v0/shots, one serial log per
+the serial console on stdio. The USB stick is usb-storage; the internal disk is a raw sparse file on virtio-blk,
+32 GiB unless --internal-mib says otherwise. Screenshots go through QMP to build/test/v0/shots, one serial log per
 boot to build/test/v0/logs. The checks are listed in build/test/v0/summary.txt.
 
 Not verified until the on-device code exists: the menu texts this file looks for (the keys and
@@ -45,7 +46,7 @@ from .debs import log
 WORK_DEFAULT = os.path.join(REPO, "build", "test", "v0")
 IMAGE_DEFAULT = os.path.join(REPO, "out", image.image_name("perch", "img"))
 INTERNAL_BYTES = 32 << 30
-INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "DEBIAN-ISO")
+INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "DEBIAN-ISO", "PERCH-ISO")
 KERN_MIN_SECTORS, PERCH_MIN_SECTORS = 64 * 2048, 128 * 2048  # the least an install makes them
 LINUX_FS_GUID = qemutest.LINUX_FS_GUID
 CONSOLE = "ttyAMA0"
@@ -58,10 +59,18 @@ CONSOLE_BEFORE_KEXEC_RE = r"console (\w+) mode|Boot failed"  # Perch says the fi
 # the text installer of the bundled Debian ISO, which the stage "handover" starts, and its first screen
 TEXT_INSTALLER = r"^Install\s*(\[|$)"
 INSTALLER_FIRST_SCREEN = r"Select a language"
+# the installer partitions of a stick or disk: DEBIAN-ISO, PERCH-ISO, PERCH-ISO-2, ...
+ISO_NAME = re.compile(r"DEBIAN-ISO|PERCH-ISO(-[0-9]+)?")
+# the installer's network question (only the installation media lead to it) and the media errors
+MEDIA_OK = r"Configure the network|enter the hostname|hostname for this system"
+MEDIA_FAIL = (r"media couldn't be detected|No device for installation media|Load drivers from removable media|"
+              r"not a Debian CD|Detect and mount installation media.*failed")
+MEDIA_EXTRAS = "locale=en_US.UTF-8 keymap=us"  # the words the media check adds before the --- word
+MEDIA_WAIT = 1200  # seconds after kexec for the installer to ask its first question
 
-STAGE_ORDER = ["usb", "handover", "install", "internal", "capture", "repair", "debian-stick", "debian-perch-stick", "debian",
-               "boot-debian", "fallback", "states"]
-ON_REQUEST = ("capture", "debian-stick", "debian-perch-stick")
+STAGE_ORDER = ["usb", "handover", "install", "internal", "media", "capture", "repair", "debian-stick",
+               "debian-perch-stick", "debian", "boot-debian", "fallback", "states"]
+ON_REQUEST = ("media", "capture", "debian-stick", "debian-perch-stick")
 CORE_STAGES = (("usb",), ("handover",), ("install", "internal"))  # --core: each group on disks of its own, at the same time
 CAPTURE_WAIT = 300  # seconds after kexec: the installer's start under emulation and most of the 3 minutes  # not part of a run of all stages: it installs a system, as "debian" does
 STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
@@ -156,9 +165,11 @@ def installer_extras(port):
             "preseed/url=http://%s:%d/preseed.cfg" % (GUEST_HOST, port))
 
 
-def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PERCH_MIN_SECTORS):
+def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PERCH_MIN_SECTORS,
+                         iso="DEBIAN-ISO"):
     """The internal disk after "Install Perch" against the layout of the v0 spec, section 1.
-    Returns the list of problems (empty when it matches)."""
+    iso: the installer partition the internal disk must have, None for Perch alone; none is expected
+    when the stick has no partition of that name. Returns the list of problems (empty when it matches)."""
     problems = []
     ug = image.read_gpt(usb)
     src = {p["name"]: dict(p) for p in ug["parts"]}
@@ -169,8 +180,8 @@ def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PER
         ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (1, 0, 1)),
         ("PERCH", image.BASIC_DATA_GUID, src["PERCH"], None),
     ]
-    if "DEBIAN-ISO" in src:
-        want.append(("DEBIAN-ISO", image.BASIC_DATA_GUID, src["DEBIAN-ISO"], None))
+    if iso is not None and iso in src:
+        want.append((iso, image.BASIC_DATA_GUID, src[iso], None))
     got = image.read_gpt(internal)["parts"]
     if [p["name"] for p in got] != [w[0] for w in want]:
         return ["partition names are %s, want %s" % ([p["name"] for p in got], [w[0] for w in want])]
@@ -185,6 +196,55 @@ def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PER
                 problems.append("%s: priority %d tries %d successful %d, want %s"
                                 % ((name,) + fl + (flags,)))
     return problems
+
+
+def iso_partitions(path):
+    """The installer partitions of a disk image (DEBIAN-ISO, PERCH-ISO, PERCH-ISO-2, ...), in GPT order."""
+    return [p["name"] for p in image.read_gpt(path)["parts"] if ISO_NAME.fullmatch(p["name"] or "")]
+
+
+def parse_install_question(text):
+    """What "Choose what to install" offers, from its text up to the "Choose by number" prompt: (default,
+    options, too_large). default is the ISO partition name that Enter installs (None: Perch only). options
+    are (number, title) pairs; too_large holds the titles under "Too large for this disk:", which have no
+    number. Raises ValueError when no choice is marked "(default)"."""
+    options = re.findall(r"^[ \t]*(\d+)\) (.*?)[ \t\r]*$", text, re.M)
+    defaults = [t for _n, t in options if t.endswith("(default)")]
+    if not defaults:
+        raise ValueError("the install question has no default choice: %r" % text[-200:])
+    default = None if "Perch only" in defaults[0] else "DEBIAN-ISO"
+    too_large, lines = [], text.splitlines()
+    for i, line in enumerate(lines):
+        if "Too large for this disk:" in line:
+            for rest in lines[i + 1:]:
+                if not rest.strip() or re.match(r"[ \t]*\d+\)", rest) or "Choose by number" in rest:
+                    break
+                too_large.append(rest.strip())
+            break
+    return default, options, too_large
+
+
+def built_in_rows(view):
+    """The "Install ..." rows under the "Built in" heading of a menu page, up to the next other line. An
+    installer with one entry only (Ubuntu's) has no "(mN: more)"."""
+    i = view.find("Built in")
+    if i < 0:
+        return []
+    rows = []
+    for line in view[i:].splitlines()[1:]:
+        if not line.strip():
+            continue
+        if not re.match(r"[ \t]*\d+\) Install ", line):
+            break
+        rows.append(line.strip())
+    return rows
+
+
+def usb_menu_keys(installers, rescue):
+    """The keys from the graphical menu's first row to its Information row. The rows are "Install Perch", one
+    per installer, then "More...": Down to More, Enter, then Down to Information, which has one row more above
+    it when More starts with "Rescue (Debian)"."""
+    return ["down"] * (installers + 1) + ["ret"] + ["down"] * (3 if rescue else 2)
 
 
 def flags_of(attrs):
@@ -506,11 +566,13 @@ class PreseedServer:
 class Run:
     """The work directory, the state file (checks and stage results) and the shared settings."""
 
-    def __init__(self, work, image_path, newer_image, install_timeout_h):
+    def __init__(self, work, image_path, newer_image, install_timeout_h, internal_mib=None):
         self.work = work
         self.image = image_path
         self.newer = newer_image
         self.install_timeout = install_timeout_h * 3600
+        self.internal_mib = internal_mib  # None: the default size
+        self.internal_bytes = (internal_mib << 20) if internal_mib else INTERNAL_BYTES
         self.dirs = {k: os.path.join(work, k) for k in ("shots", "logs", "fw")}
         for d in self.dirs.values():
             os.makedirs(d, exist_ok=True)
@@ -567,14 +629,14 @@ def _internal_blank(run):
 # ---------------------------------------------------------------- stages
 
 def has_installer(path):
-    return any(p["name"] in ("DEBIAN-ISO", "PERCH-ISO") for p in image.read_gpt(path)["parts"])
+    return bool(iso_partitions(path))
 
 
 def prepare_disks(run):
     """A fresh copy of the image as the stick, and a blank internal disk."""
     shutil.copyfile(run.image, run.usb)
     with open(run.internal, "wb") as f:
-        f.truncate(INTERNAL_BYTES)
+        f.truncate(run.internal_bytes)
 
 
 def stage_usb(run):
@@ -582,7 +644,8 @@ def stage_usb(run):
     run.forget(st)
     prepare_disks(run)
     boot = fakefw.boot(run.usb, run.firmware_dir(st))
-    has_iso = has_installer(run.usb)
+    names = iso_partitions(run.usb)
+    has_iso = bool(names)
     s = Session(run, st, "stick", boot, stick=run.usb, internal=run.internal)
     try:
         m = wait_menu(s)
@@ -594,12 +657,16 @@ def stage_usb(run):
         view, entries, pos = menu_entries(s)
         titles = [t for _n, t in entries]
         if has_iso:
+            rows = built_in_rows(view)
+            run.check(st, "each installer partition has one 'Install ...' row under 'Built in'",
+                      len(rows) == len(names), "%s for %s" % ("; ".join(rows), ", ".join(names)))
+        if "DEBIAN-ISO" in names:
             run.check(st, "menu lists 'Install Debian 13' with its submenu",
                       bool(re.search(r"Install Debian 13\s+\(m\d+: more\)", view)))
             run.check(st, "More offers 'Rescue (Debian)'", "d) Rescue (Debian)" in s.con.buf)
             run.check(st, "the submenu holds the installer's other modes",
                       any("Graphical expert install" in t for t in titles))
-        else:
+        if not has_iso:
             run.check(st, "a stick without an installer offers none, and no 'Built in' group",
                       "Install Debian" not in s.con.buf and "Built in" not in view and "Rescue (Debian)" not in s.con.buf)
         time.sleep(5)  # let the graphical menu draw
@@ -614,9 +681,7 @@ def stage_usb(run):
         time.sleep(4)
         run.check(st, "Up draws the first screen again", file_sha(s.shot("menu-after-up")) == file_sha(png))
         # Information is a page of the graphical menu; leaving it with Enter starts nothing
-        # More..., then its Information row (one row less above More... and on it without an installer)
-        keys = ("down", "down", "ret", "down", "down", "down") if has_iso else ("down", "ret", "down", "down")
-        for key in keys:
+        for key in usb_menu_keys(len(names), "DEBIAN-ISO" in names):
             s.q.send_key(key)
             time.sleep(2)
         more = s.shot("menu-more")
@@ -683,6 +748,28 @@ def stage_usb(run):
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
+def start_text_installer(s, m, extras):
+    """From the Perch menu of session s (its prompt ends at m): the text installer of the "Install Debian 13"
+    submenu is chosen with "e", and its command line gets extras before the "---" word and the serial console
+    after it. Returns the offset after the edit, where the handover is read from."""
+    sub = re.search(r"Install Debian 13\s+\(m(\d+): more\)", s.con.buf[:m.end()])
+    if not sub:
+        raise StageFail("no installer submenu on the menu's first page")
+    answer(s, "m%s\n" % sub.group(1))
+    page = s.con.wait_for(re.escape(qemutest.MENU_PROMPT), 120, start=m.end())
+    entries = [(e.group(1), e.group(2)) for e in
+               qemutest.MENU_ENTRY.finditer(s.con.buf[m.end():page.end() if page else None])]
+    n, _t = find_entry(entries, TEXT_INSTALLER)
+    if n is None:
+        raise StageFail("no text installer in the submenu: %s" % entries)
+    answer(s, "%se\n" % n)
+    ed = s.con.wait_for(EDIT_RE, 120, start=page.end() if page else m.end())
+    if not ed:
+        raise StageFail("the command line editor did not open ('Command line ... > ')")
+    answer(s, edit_cmdline(ed.group("shown").strip(), extras) + "\n")
+    return ed.end()
+
+
 def stage_handover(run):
     """The handover, which is Perch's whole job, short enough for the core tier: Perch starts the Debian
     installer on the image, as a user would, and the installer has to show its first screen. Its text mode is
@@ -697,24 +784,8 @@ def stage_handover(run):
                 internal=run.internal, smp=8, accel="tcg,thread=multi")
     try:
         m = wait_menu(s)
-        view = s.con.buf[:m.end()]
         if has_installer(run.usb):
-            sub = re.search(r"Install Debian 13\s+\(m(\d+): more\)", view)
-            if not sub:
-                raise StageFail("no installer submenu on the menu's first page")
-            answer(s, "m%s\n" % sub.group(1))
-            page = s.con.wait_for(re.escape(qemutest.MENU_PROMPT), 120, start=m.end())
-            entries = [(e.group(1), e.group(2)) for e in
-                       qemutest.MENU_ENTRY.finditer(s.con.buf[m.end():page.end() if page else None])]
-            n, t = find_entry(entries, TEXT_INSTALLER)
-            if n is None:
-                raise StageFail("no text installer in the submenu: %s" % entries)
-            answer(s, "%se\n" % n)
-            ed = s.con.wait_for(EDIT_RE, 120, start=page.end())
-            if not ed:
-                raise StageFail("the command line editor did not open ('Command line ... > ')")
-            pos = ed.end()
-            answer(s, edit_cmdline(ed.group("shown").strip(), "") + "\n")  # adds the serial console
+            pos = start_text_installer(s, m, "")  # the edit adds the serial console
             proof, what = INSTALLER_FIRST_SCREEN, "the Debian installer shows its first screen"
         else:
             pos = m.end()
@@ -729,6 +800,47 @@ def stage_handover(run):
         run.check(st, what, bool(ok), "%.0f s after the start of the stage" % (time.time() - started))
     finally:
         s.close(kill=True)
+    run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
+
+
+def check_media(run, st, name, s, m):
+    """The bundled Debian installer, started as text from the menu of session s, must find its installation
+    media: its network question comes up only once it has read them. A media error fails the check."""
+    pos = start_text_installer(s, m, MEDIA_EXTRAS)
+    k = s.con.wait_for(KERNEL_HANDOVER_RE, 600, start=pos)
+    loaded = bool(k) and "loaded" in k.group(0)
+    run.check(st, "%s: Perch loads the installer" % name, loaded, k.group(0) if k else "nothing")
+    if not loaded:
+        raise StageFail("no handover: " + " | ".join(s.con.buf[pos:].strip().splitlines()[-6:]))
+    hit = s.con.wait_for("(?:%s)|(?:%s)" % (MEDIA_OK, MEDIA_FAIL), MEDIA_WAIT, start=k.end())
+    s.shot("%s-final" % name)
+    passed = bool(hit) and re.search(MEDIA_OK, hit.group(0)) is not None
+    run.check(st, "%s: the installer finds its installation media" % name, passed,
+              hit.group(0) if hit else "neither the network question nor an error within %d s" % MEDIA_WAIT)
+
+
+def stage_media(run):
+    """The bundled Debian installer finds its media, from the stick and, when stage install put the installer
+    on the internal disk, from there too without the stick. Stages handover and debian do not check this."""
+    st = "media"
+    run.forget(st)
+    _require_file(run.usb, "the USB copy", "stage usb")
+    s = Session(run, st, "stick", fakefw.boot(run.usb, run.firmware_dir(st)), stick=run.usb,
+                internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        m = wait_menu(s)
+        check_media(run, st, "stick", s, m)
+    finally:
+        s.close(kill=True)
+    if run.stage_passed("install") and run.state.get("install_iso") == "DEBIAN-ISO":
+        _require_file(run.internal, "the internal disk", "stage install")
+        s = Session(run, st, "internal", fakefw.boot(run.internal, run.firmware_dir(st + "-internal")),
+                    internal=run.internal, smp=8, accel="tcg,thread=multi")
+        try:
+            m = wait_menu(s)
+            check_media(run, st, "internal", s, m)
+        finally:
+            s.close(kill=True)
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
@@ -747,9 +859,33 @@ def stage_install(run):
         time.sleep(15)  # the graphical menu draws; its first item is "Install Perch to this Chromebook"
         s.shot("menu-install-item")
         s.q.send_key("ret")  # chosen in the graphical menu, with the virtual keyboard
-        w = s.con.wait_for(r"Type ERASE", 300, start=m.end())
+        # with an installer on the stick, a question comes first: Perch only, or Perch with the installer
+        w = s.con.wait_for(r"Choose what to install|Type ERASE", 300, start=m.end())
         if not w:
-            raise StageFail("the install warning did not appear after Enter in the graphical menu")
+            raise StageFail("no install question and no warning after Enter in the graphical menu")
+        names = iso_partitions(run.usb)
+        if w.group(0) == "Choose what to install":
+            p = s.con.wait_for(r"Choose by number", 120, start=w.end())
+            if not p:
+                raise StageFail("the install question has no 'Choose by number' prompt")
+            iso, options, too_large = parse_install_question(s.con.buf[w.start():p.end()])
+            titles = [t for _n, t in options]
+            run.check(st, "the install question offers 'Perch only'", any("Perch only" in t for t in titles),
+                      "; ".join(titles))
+            if run.internal_mib is not None:  # a small disk: only Perch fits, the installer is listed as too large
+                run.check(st, "small disk: the question offers only 'Perch only' and lists an installer as too large",
+                          len(titles) == 1 and "Perch only" in titles[0] and bool(too_large),
+                          "too large: %s" % "; ".join(too_large))
+            time.sleep(4)
+            s.shot("install-choice")
+            s.q.send_key("ret")  # Enter takes the default
+            w = s.con.wait_for(r"Type ERASE", 300, start=p.end())
+        else:  # an older image: no question, and the installer goes to the internal disk with Perch
+            iso = "DEBIAN-ISO" if "DEBIAN-ISO" in names else None
+        run.state["install_iso"] = iso
+        run.save()
+        if not w:
+            raise StageFail("the install warning did not appear after the install question")
         run.check(st, "'Install Perch' chosen in the graphical menu opens the warning", True)
         run.check(st, "warning names the internal disk (vda)", "vda" in s.con.buf[m.end():])
         run.check(st, "warning says everything is erased", bool(re.search(r"erased", s.con.buf[m.end():], re.I)))
@@ -779,13 +915,15 @@ def stage_install(run):
         s.close(kill=True)
     if code is None:
         raise StageFail("QEMU did not exit after Enter")
-    problems = check_install_layout(run.internal, run.usb)
+    problems = check_install_layout(run.internal, run.usb, iso=iso)
     run.check(st, "internal GPT matches the layout of spec section 1 (names, types, sizes, A=2/0/1, B=1/0/1)",
               not problems, "; ".join(problems))
     usbp = {p["name"]: p for p in image.read_gpt(run.usb)["parts"]}
     inp = {p["name"]: p for p in image.read_gpt(run.internal)["parts"]}
-    for kname, uname in (("PERCH-KERN-A", "PERCH-KERN"), ("PERCH-KERN-B", "PERCH-KERN"),
-                         ("DEBIAN-ISO", "DEBIAN-ISO")):
+    pairs = [("PERCH-KERN-A", "PERCH-KERN"), ("PERCH-KERN-B", "PERCH-KERN")]
+    if iso:
+        pairs.append((iso, iso))  # the installer partition is a copy of the stick's, under the same name
+    for kname, uname in pairs:
         if kname in inp and uname in usbp:
             same = part_sha(run.usb, usbp[uname]) == part_sha(run.internal, inp[kname], usbp[uname]["size"])
             run.check(st, "%s starts with the stick's %s, byte for byte" % (kname, uname), same)
@@ -808,7 +946,11 @@ def stage_internal(run):
         raise StageFail("stage install did not pass; run it first")
     # twice: the firmware changes the boot flags at a start, and the second start depends on them
     for nth, name in ((1, "internal"), (2, "internal-again")):
-        start_internal(run, st, name, nth, "PERCH-KERN-A", {"PERCH-KERN-A": (2, 0, 1), "PERCH-KERN-B": (1, 0, 1)})
+        view = start_internal(run, st, name, nth, "PERCH-KERN-A",
+                              {"PERCH-KERN-A": (2, 0, 1), "PERCH-KERN-B": (1, 0, 1)})
+        if run.state.get("install_iso", "DEBIAN-ISO") is None:  # Perch alone: no installer in the menu
+            run.check(st, "%s: the menu shows no 'Install Debian' and no 'Built in'" % name,
+                      "Install Debian" not in view and "Built in" not in view)
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
@@ -828,6 +970,7 @@ def start_internal(run, st, name, nth, slot, flags):
         s.close(kill=True)
     got = kernel_flags(run.internal)
     run.check(st, "start %d: boot flags afterwards %s" % (nth, flags), got == flags, str(got))
+    return view
 
 
 def stage_repair(run):
@@ -1195,7 +1338,9 @@ def update_from_newer(run, st, name, old_ver, new_ver):
         s.close(kill=True)
 
 
-STAGE_FUNCS = {"usb": stage_usb, "handover": stage_handover, "install": stage_install, "internal": stage_internal, "repair": stage_repair,
+STAGE_FUNCS = {"usb": stage_usb, "handover": stage_handover, "install": stage_install, "internal": stage_internal,
+               "media": stage_media,
+               "repair": stage_repair,
                "capture": stage_capture, "debian-stick": stage_debian_stick, "debian-perch-stick": stage_debian_perch_stick,
                "debian": stage_debian, "boot-debian": stage_boot_debian, "fallback": stage_fallback,
                "states": stage_states}
@@ -1223,8 +1368,9 @@ def summary_text(run):
 
 
 def run(image_path=IMAGE_DEFAULT, stages=None, work_dir=WORK_DEFAULT, from_stage=None,
-        newer_image=None, install_timeout=4.0, fresh=False):
-    """Run the chosen stages (all by default) in order. Returns 0 when every check passed."""
+        newer_image=None, install_timeout=4.0, fresh=False, internal_mib=None):
+    """Run the chosen stages (all by default) in order. Returns 0 when every check passed.
+    internal_mib: the size of the blank internal disk in MiB (default 32 GiB)."""
     if not os.path.isfile(image_path):
         raise SystemExit("no image at %s; build it with 'bin/perch build' first" % image_path)
     gpt_names = [p["name"] for p in image.read_gpt(image_path)["parts"]]
@@ -1239,7 +1385,7 @@ def run(image_path=IMAGE_DEFAULT, stages=None, work_dir=WORK_DEFAULT, from_stage
         chosen = [s for s in STAGE_ORDER[start:] if s in chosen or not stages]
     else:
         chosen = [s for s in STAGE_ORDER if s in chosen]
-    r = Run(work_dir, image_path, newer_image, install_timeout)
+    r = Run(work_dir, image_path, newer_image, install_timeout, internal_mib)
     for name in chosen:
         log("=== stage %s" % name)
         try:
@@ -1320,6 +1466,8 @@ def main(argv=None):
     ap.add_argument("--install-timeout", type=float, default=4.0, help="hours for the Debian install")
     ap.add_argument("--work-dir", default=WORK_DEFAULT)
     ap.add_argument("--fresh", action="store_true", help="delete the work directory first")
+    ap.add_argument("--internal-mib", type=int, metavar="N",
+                    help="size of the blank internal disk in MiB (default: 32 GiB)")
     ap.add_argument("--core", action="store_true",
                     help="the core tier, for every change and image: the unit tests and the stages usb, handover, "
                          "install and internal, side by side")
@@ -1333,7 +1481,8 @@ def main(argv=None):
         have = manifest_of(a.image)
         log("core tier on %s (Perch %s; the sources are %s)" % (os.path.relpath(a.image, REPO), have, __version__))
         return run_parts(core_parts(os.path.abspath(a.image), work), work)
-    return run(a.image, a.stage, a.work_dir, a.from_stage, a.newer_image, a.install_timeout, a.fresh)
+    return run(a.image, a.stage, a.work_dir, a.from_stage, a.newer_image, a.install_timeout, a.fresh,
+               internal_mib=a.internal_mib)
 
 
 if __name__ == "__main__":

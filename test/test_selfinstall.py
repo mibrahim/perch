@@ -41,6 +41,7 @@ P = 32768                       # PERCH partition size (16 MiB)
 I = 2048                        # ISO partition size (1 MiB)
 # where the target's layout lands (see selfinstall.sh): A 2048, B 10240, PERCH 18432, ISO 51200
 ISO_T = 51200
+SRC_ISO_START = 43008           # the stick's first ISO partition (after its PERCH partition)
 
 
 def busybox_runs():
@@ -73,6 +74,12 @@ def text(path):
 
 def parts(path):
     return {p["name"]: p for p in read_gpt(path)["parts"]}
+
+
+def table(path):
+    """Every partition entry of the disk: (number, name, type, start, size), in number order."""
+    return [(p["num"], p["name"], p["type"], p["start"], p["size"])
+            for p in sorted(read_gpt(path)["parts"], key=lambda p: p["num"])]
 
 
 def flags(attrs):
@@ -195,53 +202,64 @@ class SelfInstallTest(unittest.TestCase):
             f.write(tar_bytes(files))
         return path
 
-    def build_src(self, version="0.1.0", kern_data=None, with_iso=True, build=None):
-        """The USB stick: kernel (priority 15, successful 1), PERCH (bundle of VERSION), DEBIAN-ISO."""
+    def build_src(self, version="0.1.0", kern_data=None, isos=("DEBIAN-ISO",), build=None):
+        """The USB stick: kernel (priority 15, successful 1), PERCH (bundle of VERSION), then the ISO partitions
+        ISOS, one after another from SRC_ISO_START. self.src_iso_start maps each name to its start."""
         kern = self.rand(K * SECT, "kern.bin")
         if kern_data is not None:
             with open(kern, "wb") as f:
                 f.write(kern_data)
-        iso = self.rand(I * SECT, "iso.bin")
         perch = self.write_tar(bundle(version, build=build), "perch.tar")
-        g = [str(uuid.uuid4()) for _ in range(3)]
-        write_gpt_image(self.src, [
+        g = [str(uuid.uuid4()) for _ in range(2)]
+        dicts = [
             dict(name="PERCH-KERN", type=KERNEL, guid=g[0], start=2048, size=K,
                  attrs=cros_attrs(15, 0, 1), data=kern),
             dict(name="PERCH", type=DATA, guid=g[1], start=10240, size=P, data=perch),
-        ] + ([dict(name="DEBIAN-ISO", type=DATA, guid=g[2], start=43008, size=I, data=iso)] if with_iso else []),
-            SRC_SECTORS * SECT)
+        ]
+        self.src_iso_start = {}
+        start = SRC_ISO_START
+        for name in isos:
+            dicts.append(dict(name=name, type=DATA, guid=str(uuid.uuid4()), start=start, size=I,
+                              data=self.rand(I * SECT, "iso-%s.bin" % name)))
+            self.src_iso_start[name] = start
+            start += I
+        write_gpt_image(self.src, dicts, SRC_SECTORS * SECT)
         self.src_kpart = g[0].lower()
         return kern, perch
 
-    def build_fresh_target(self):
+    def build_fresh_target(self, sectors=TGT_SECTORS):
         """An internal disk with an older ChromeOS-like partition table and leftovers of it."""
         old = self.rand(1 << 20, "old.bin")
         write_gpt_image(self.tgt, [
             dict(name="KERN-A", type=KERNEL, guid=str(uuid.uuid4()), start=2048, size=2048, data=old),
             dict(name="ROOT-A", type=DATA, guid=str(uuid.uuid4()), start=4096, size=4096),
-        ], TGT_SECTORS * SECT)
+        ], sectors * SECT)
         with open(self.tgt, "r+b") as f:
             f.seek(100 * SECT)
             f.write(b"\x55" * SECT)                                  # old leftovers near the start
-            f.seek((TGT_SECTORS - 4096) * SECT)
+            f.seek((sectors - 4096) * SECT)
             f.write(b"\x66" * (4056 * SECT))                         # and at the end
 
-    def build_installed_target(self, version, slot_a=(2, 0, 1), slot_b=(0, 0, 0), a_data=None, build=None):
-        """An internal disk with Perch of VERSION installed (kernel A active, B empty)."""
+    def build_installed_target(self, version, slot_a=(2, 0, 1), slot_b=(0, 0, 0), a_data=None, build=None,
+                               isos=("DEBIAN-ISO",)):
+        """An internal disk with Perch of VERSION installed (kernel A active, B empty), and the ISO partitions
+        ISOS (names) from ISO_T on."""
         kern_a = self.rand(K * SECT, "a.bin")
         if a_data is not None:
             with open(kern_a, "wb") as f:
                 f.write(a_data)
-        iso = self.rand(I * SECT, "iso_t.bin")
         perch = self.write_tar(bundle(version, extra=("0.0.0",) if version == "0.0.1" else (), build=build), "pt.tar")
-        write_gpt_image(self.tgt, [
+        dicts = [
             dict(name="PERCH-KERN-A", type=KERNEL, guid=str(uuid.uuid4()), start=2048, size=K,
                  attrs=cros_attrs(*slot_a), data=kern_a),
             dict(name="PERCH-KERN-B", type=KERNEL, guid=str(uuid.uuid4()), start=10240, size=K,
                  attrs=cros_attrs(*slot_b)),
             dict(name="PERCH", type=DATA, guid=str(uuid.uuid4()), start=18432, size=P, data=perch),
-            dict(name="DEBIAN-ISO", type=DATA, guid=str(uuid.uuid4()), start=ISO_T, size=I, data=iso),
-        ], TGT_SECTORS * SECT)
+        ]
+        for i, name in enumerate(isos):
+            dicts.append(dict(name=name, type=DATA, guid=str(uuid.uuid4()), start=ISO_T + i * I, size=I,
+                              data=self.rand(I * SECT, "iso_t%d.bin" % i)))
+        write_gpt_image(self.tgt, dicts, TGT_SECTORS * SECT)
 
     def make_sysfs(self, disks):
         """Fake sysfs: each disk is a directory under devices/, linked from class/block/."""
@@ -354,7 +372,7 @@ class SelfInstallTest(unittest.TestCase):
         kern, perch = self.build_src()
         self.build_fresh_target()
         src_before = sha(self.src)
-        out = self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n\n")
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="\nERASE\nyes\n\n")
         self.assertIn("Perch is installed. Remove the USB stick, then press Enter to restart.", out)
         self.assertIn("REBOOT", out)
         self.assertIn("RC=0", out)
@@ -401,12 +419,13 @@ class SelfInstallTest(unittest.TestCase):
         # so "ERASE " counts as ERASE; every other wrong answer must cancel
         self.sysfs_default()
         self.build_src()
-        for text in ("\n", "erase\nyes\n", "ERASE\nno\n", "ERASE\nYes\n", "yes\n",
+        for text in ("", "erase\nyes\n", "ERASE\nno\n", "ERASE\nYes\n", "yes\n",
                      "ERASE\n", "ERASE\n\n"):
             with self.subTest(input=text):
                 self.build_fresh_target()
                 before = sha(self.tgt)
-                out = self.run_ash("install_perch; echo RC=$?\n", stdin=text)
+                # the first line answers the question about the ISO (empty: the default); the rest is the test
+                out = self.run_ash("install_perch; echo RC=$?\n", stdin="\n" + text)
                 self.assertIn("Nothing changed.", out)
                 self.assertIn("RC=1", out)
                 self.assertNotIn("REBOOT", out)
@@ -418,7 +437,7 @@ class SelfInstallTest(unittest.TestCase):
         self.build_fresh_target()
         corrupt = ('si_drop_caches() { printf X | dd of="$(si_node mmcblk0)" bs=1 '
                    'seek=$((2048 * 512 + 5000)) conv=notrunc 2>/dev/null; }\n')
-        out = self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n", extra=corrupt)
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="\nERASE\nyes\n", extra=corrupt)
         self.assertIn("FAILED: a copy does not match its source", out)
         self.assertIn("RC=1", out)
         self.assertNotIn("REBOOT", out)
@@ -432,8 +451,9 @@ class SelfInstallTest(unittest.TestCase):
         self.build_fresh_target()
         before = sha(self.tgt)
         out = self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n")
-        self.assertRegex(out, r"too small: 512 MiB; Perch needs 1051 MiB \(27 MiB")
+        self.assertRegex(out, r"too small: 512 MiB; Perch needs 1050 MiB \(26 MiB")
         self.assertIn("No internal disk can take Perch", out)
+        self.assertNotIn("Choose what to install", out)
         self.assertNotIn("Type ERASE", out)
         self.assertIn("RC=1", out)
         self.assertEqual(sha(self.tgt), before)
@@ -443,7 +463,7 @@ class SelfInstallTest(unittest.TestCase):
         self.build_src()
         self.build_fresh_target()
         before = sha(self.tgt)
-        out = self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n",
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="\nERASE\nyes\n",
                            mounts="%s/mmcblk0p3 /mnt/mmcblk0p3 vfat ro 0 0\n" % self.dev,
                            extra="si_umount() { return 1; }\n")
         self.assertIn("stays mounted", out)
@@ -546,7 +566,7 @@ class SelfInstallTest(unittest.TestCase):
         self.sysfs_default()
         self.build_src(kern_data=fake_kpart(K * SECT, "perch.kpart=%U"))
         self.build_fresh_target()
-        self.assertIn("RC=0", self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n\n"))
+        self.assertIn("RC=0", self.run_ash("install_perch; echo RC=$?\n", stdin="\nERASE\nyes\n\n"))
         self.assertEqual([self.start(), self.start(), self.start()], [1, 1, 1])
         self.assertEqual(self.slot_flags(), ((2, 0, 1), (1, 0, 1)))
 
@@ -622,11 +642,12 @@ class SelfInstallTest(unittest.TestCase):
     # ---------------------------------------------------------------- the lite stick
     def test_install_from_a_lite_stick_makes_the_usual_slots_and_no_iso(self):
         self.sysfs_default()
-        self.build_src(with_iso=False)
+        self.build_src(isos=())
         self.build_fresh_target()
         out = self.run_ash("install_perch; echo RC=$?\n", stdin="ERASE\nyes\n\n",
                            extra="SI_K_MIN=%d; SI_P_MIN=%d\n" % (K + 2048, P + 4096))
         self.assertIn("RC=0", out)
+        self.assertNotIn("Choose what to install", out)  # a stick without an ISO asks nothing
         p = parts(self.tgt)
         self.assertEqual(sorted(p), ["PERCH", "PERCH-KERN-A", "PERCH-KERN-B"])
         self.assertEqual([p[n]["size"] for n in ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH")],
@@ -701,6 +722,133 @@ class SelfInstallTest(unittest.TestCase):
         self.assertEqual(flags(p["PERCH-KERN-A"]["attrs"]), (2, 0, 1))
         self.assertEqual(flags(p["PERCH-KERN-B"]["attrs"]), (0, 0, 0))
         self.assertEqual(region(self.tgt, 2048, K), a_before)
+
+    # ---------------------------------------------------------------- the question about the ISO
+    STICK = ("DEBIAN-ISO", "PERCH-ISO", "PERCH-ISO-2")
+    PERCH_ONLY = ["PERCH", "PERCH-KERN-A", "PERCH-KERN-B"]
+
+    def test_the_question_lists_the_isos_in_order(self):
+        self.sysfs_default()
+        self.build_src(isos=self.STICK)
+        self.build_fresh_target()
+        before = sha(self.tgt)
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="")  # no answer: the default, then no ERASE
+        self.assertIn("\n".join([
+            "Choose what to install on %s:" % self.tgt,
+            "  1) Perch with the Debian installer (default)",
+            "  2) Perch with the installer on partition 4 (PERCH-ISO)",
+            "  3) Perch with the installer on partition 5 (PERCH-ISO-2)",
+            "  4) Perch only",
+            "Choose by number [1]: ",
+        ]) + "\n", out)
+        self.assertIn("Nothing changed.", out)
+        self.assertEqual(sha(self.tgt), before)
+
+    def test_the_question_names_each_installer_as_the_iso_calls_itself(self):
+        self.sysfs_default()
+        self.build_src(isos=self.STICK)
+        self.build_fresh_target()
+        mnt = os.path.join(self.tmp, "mnt")
+        os.makedirs(os.path.join(mnt, "sda3", ".disk"))
+        with open(os.path.join(mnt, "sda3", ".disk", "info"), "w") as f:
+            f.write('Debian GNU/Linux 13.8.0 "Trixie" - Official arm64 NETINST\n')
+        # partition 4 has no .disk/info, only a volume label; partition 5 has neither
+        names = ('MNT=%s\nblkid() { for _a in "$@"; do _d=$_a; done; case $_d in */sda4) echo OTHERLINUX-42;; esac; }\n'
+                 % mnt)
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="2\nno\n", extra=names)
+        self.assertIn("  1) Perch with the Debian 13.8.0 netinst installer (default)\n"
+                      "  2) Perch with the OTHERLINUX-42 installer\n"
+                      "  3) Perch with the installer on partition 5 (PERCH-ISO-2)\n", out)
+        self.assertIn("  4  PERCH-ISO  basic data", out)  # the warning shows the one chosen
+        self.assertIn("Nothing changed.", out)
+
+    def test_each_answer_installs_exactly_its_iso(self):
+        self.sysfs_default()
+        self.build_src(isos=self.STICK)
+        for answer, name in (("1", "DEBIAN-ISO"), ("2", "PERCH-ISO"), ("3", "PERCH-ISO-2"), ("4", None)):
+            with self.subTest(answer=answer):
+                self.build_fresh_target()
+                out = self.run_ash("install_perch; echo RC=$?\n", stdin=answer + "\nERASE\nyes\n\n")
+                self.assertIn("RC=0", out)
+                p = parts(self.tgt)
+                if name is None:
+                    self.assertEqual(sorted(p), self.PERCH_ONLY)
+                    continue
+                self.assertEqual(sorted(p), sorted(self.PERCH_ONLY + [name]))
+                self.assertEqual((p[name]["num"], p[name]["type"], p[name]["start"], p[name]["size"]),
+                                 (4, DATA, ISO_T, I))
+                self.assertEqual(region(self.tgt, ISO_T, I), region(self.src, self.src_iso_start[name], I), name)
+
+    def test_a_stick_with_only_perch_iso_defaults_to_perch_only(self):
+        self.sysfs_default()
+        self.build_src(isos=("PERCH-ISO",))
+        self.build_fresh_target()
+        out = self.run_ash("install_perch; echo RC=$?\n", stdin="\nERASE\nyes\n\n")
+        self.assertIn("  1) Perch with the installer on partition 3 (PERCH-ISO)\n  2) Perch only (default)\n", out)
+        self.assertIn("RC=0", out)
+        self.assertEqual(sorted(parts(self.tgt)), self.PERCH_ONLY)
+
+    def test_a_disk_big_enough_for_perch_alone_is_offered_perch_only(self):
+        small = 2150400  # 1050 MiB: Perch alone needs 1050 MiB; with an ISO it needs 1051 MiB
+        self.sysfs_default(tgt_size=small)
+        self.build_src(isos=("DEBIAN-ISO", "PERCH-ISO"))
+        self.build_fresh_target(sectors=small)
+        out = self.run_ash("echo OFFER=$(install_offer)\ninstall_perch; echo RC=$?\n", stdin="\nERASE\nyes\n\n")
+        self.assertIn("OFFER=install\n", out)
+        self.assertIn("  1) Perch only (default)\n", out)
+        self.assertNotIn("  2) ", out)
+        self.assertIn("Too large for this disk:\n"
+                      "  Perch with the Debian installer: needs 1051 MiB, the disk has 1050 MiB\n"
+                      "  Perch with the installer on partition 4 (PERCH-ISO): needs 1051 MiB, the disk has 1050 MiB\n",
+                      out)
+        self.assertIn("RC=0", out)
+        self.assertIn("REBOOT", out)
+        self.assertEqual(sorted(parts(self.tgt)), self.PERCH_ONLY)
+
+    def test_an_answer_that_is_not_listed_writes_nothing(self):
+        self.sysfs_default()
+        self.build_src()  # DEBIAN-ISO only: 1 is Debian, 2 is Perch only
+        for answer in ("3", "0", "x", "ERASE"):
+            with self.subTest(answer=answer):
+                self.build_fresh_target()
+                before = sha(self.tgt)
+                out = self.run_ash("install_perch; echo RC=$?\n", stdin=answer + "\nERASE\nyes\n\n")
+                self.assertIn("Nothing changed.", out)
+                self.assertIn("RC=1", out)
+                self.assertNotIn("REBOOT", out)
+                self.assertEqual(sha(self.tgt), before)
+
+    # ---------------------------------------------------------------- update and repair keep every entry
+    TARGETS = ((), ("DEBIAN-ISO",), ("DEBIAN-ISO", "PERCH-ISO-2"))  # ISO partitions on the internal disk
+
+    def test_update_keeps_every_partition_entry(self):
+        for stick in ((), self.STICK):
+            for target in self.TARGETS:
+                with self.subTest(stick=stick, target=target):
+                    self.sysfs_default()
+                    self.build_src("0.1.0", isos=stick)
+                    self.build_installed_target("0.0.1", isos=target)
+                    before = table(self.tgt)
+                    out = self.run_ash("update_perch; echo RC=$?\n", stdin="yes\n", version="0.1.0 (kukui)")
+                    self.assertIn("RC=0", out)
+                    self.assertEqual(table(self.tgt), before)
+
+    def test_repair_keeps_every_partition_entry_but_the_kernel_types(self):
+        for stick in ((), self.STICK):
+            for target in self.TARGETS:
+                with self.subTest(stick=stick, target=target):
+                    self.sysfs_default()
+                    self.build_src("0.1.0", isos=stick)
+                    self.build_installed_target("0.1.0", slot_a=(1, 0, 1), slot_b=(2, 0, 1), isos=target)
+                    for n in (1, 2):
+                        subprocess.run([CGPT, "add", "-i", str(n), "-t", self.LINUX, self.tgt],
+                                       check=True, capture_output=True)
+                    before = table(self.tgt)
+                    out = self.run_ash("repair_perch; echo RC=$?\n", stdin="yes\n\n", version="0.1.0 (kukui)")
+                    self.assertIn("RC=0", out)
+                    want = [(num, name, KERNEL if num in (1, 2) else typ, start, size)
+                            for num, name, typ, start, size in before]
+                    self.assertEqual(table(self.tgt), want)
 
 
 if __name__ == "__main__":

@@ -421,5 +421,86 @@ class MenuWalkTest(unittest.TestCase):
             qemutest.collect_entries(con, view, pos)
 
 
+def make_iso(path):
+    """A file that passes image.check_iso: the ISO 9660 magic at 32769, and nothing else."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.seek(32769)
+        f.write(b"CD001")
+    return path
+
+
+class AdditionalIsoTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_cli_passes_absolute_paths_and_keeps_their_order(self):
+        from unittest import mock
+        from perch import cli
+        a = make_iso(os.path.join(self.dir, "ubuntu-26.04.1-desktop-arm64.iso"))
+        b = make_iso(os.path.join(self.dir, "fedora-44-arm64.iso"))
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.object(build, "build") as built:
+            cli.main(["build", "--kernel", "perch", "--additional-iso", "ubuntu-26.04.1-desktop-arm64.iso",
+                      "--additional-iso", os.path.relpath(b, self.dir)])
+        self.assertEqual(built.call_args.kwargs["additional_isos"], [a, b])
+        self.assertIsNone(built.call_args.kwargs["iso"])
+
+    def test_cli_without_the_option_passes_none_as_an_empty_list(self):
+        from unittest import mock
+        from perch import cli
+        with mock.patch.object(build, "build") as built:
+            cli.main(["build", "--kernel", "perch"])
+        self.assertEqual(built.call_args.kwargs["additional_isos"], [])
+
+    def test_cli_refuses_a_missing_file_and_a_non_iso_before_building(self):
+        from unittest import mock
+        from perch import cli
+        bad = os.path.join(self.dir, "notes.txt")
+        with open(bad, "w") as f:
+            f.write("not an image\n")
+        for path, words in ((os.path.join(self.dir, "missing.iso"), "no such file"), (bad, "not an ISO 9660")):
+            with self.subTest(path=path), mock.patch.object(build, "build") as built:
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(["build", "--kernel", "perch", "--additional-iso", path])
+                self.assertIn(words, str(cm.exception))
+                self.assertIn(path, str(cm.exception))
+                built.assert_not_called()
+
+    def test_rejected_with_iso_no_iso_or_lite(self):
+        iso = make_iso(os.path.join(self.dir, "debian.iso"))
+        extra = make_iso(os.path.join(self.dir, "ubuntu.iso"))
+        for kw in ({"iso": iso}, {"no_iso": True}, {"lite": True}):
+            with self.subTest(kw=kw):
+                with self.assertRaises(SystemExit) as cm:
+                    build.build(additional_isos=[extra], **kw)
+                self.assertIn("--additional-iso", str(cm.exception))
+
+    def test_partition_names_follow_the_order(self):
+        self.assertEqual(build.additional_iso_plan(["/a.iso", "/b.iso", "/c.iso"]),
+                         [("PERCH-ISO", "/a.iso"), ("PERCH-ISO-2", "/b.iso"), ("PERCH-ISO-3", "/c.iso")])
+        self.assertEqual(build.additional_iso_plan([]), [])
+
+    def test_partition_size_is_rounded_up_to_whole_mib(self):
+        self.assertEqual(build.iso_sectors(0), 0)
+        self.assertEqual(build.iso_sectors(1), 2048)
+        self.assertEqual(build.iso_sectors(1 << 20), 2048)
+        self.assertEqual(build.iso_sectors((1 << 20) + 1), 4096)
+
+    def test_name_part_of_an_iso_file(self):
+        self.assertEqual(build.iso_name_part("/x/ubuntu-26.04.1-desktop-arm64.iso"), "ubuntu")
+        self.assertEqual(build.iso_name_part("debian-13.8.0-arm64-netinst.iso"), "debian")
+        self.assertEqual(build.iso_name_part("_odd.iso"), "iso")
+
+    def test_image_is_tagged_with_the_name_parts(self):
+        tag = build.image_tag("-".join(build.iso_name_part(p) for p in ("ubuntu-x.iso", "fedora-y.iso")),
+                              "minimal", "minimal")
+        self.assertEqual(tag, "ubuntu-fedora")
+        self.assertTrue(image.image_name("perch", "img", "ubuntu").endswith("-arm64-ubuntu.img"))
+
+
 if __name__ == "__main__":
     unittest.main()
