@@ -42,7 +42,8 @@ KERNEL = image.CROS_KERNEL_GUID
 DATA = image.BASIC_DATA_GUID
 PERCH_CMD = "console=ttyS0,115200n8 console=tty1 perch.kpart=%U"
 STOCK_CMD = "console=tty1 root=PARTUUID=%U/PARTNROFF=1 init=/sbin/init"
-REAL_KPART = ROOT / "out" / "perch-arm64-stable.kpart"
+# the newest kernel partition a build left anywhere under out/, None before the first build
+REAL_KPART = max((ROOT / "out").rglob("perch*.kpart"), key=lambda p: p.stat().st_mtime, default=None)
 HAVE_CGPT = shutil.which("cgpt") is not None
 HAVE_VBUTIL = shutil.which("vbutil_kernel") is not None and os.path.exists(
     os.path.join(image.DEVKEYS, "kernel_subkey.vbpubk"))
@@ -329,7 +330,7 @@ class ParseKpartTest(unittest.TestCase):
         self.assertTrue(info["perch"])
         self.assertEqual(info["length"], len(PERCH))
 
-    @unittest.skipUnless(REAL_KPART.exists(), "no built Perch kpart in out/")
+    @unittest.skipUnless(REAL_KPART, "no built Perch kpart in out/")
     def test_real_kpart(self):
         blob = REAL_KPART.read_bytes()
         info = self.parse(blob)
@@ -457,7 +458,7 @@ class TryOnceTest(Base):
         self.assertIn("Perch", out)
         self.assertIn("starts at next Ctrl+D", out)
 
-    @unittest.skipUnless(HAVE_VBUTIL and REAL_KPART.exists(), "needs vbutil_kernel and out/ kpart")
+    @unittest.skipUnless(HAVE_VBUTIL and REAL_KPART, "needs vbutil_kernel and out/ kpart")
     def test_real_signed_kpart_accepted_with_real_signature_check(self):
         self.use_real_verify()
         self.standard(b_mib=32)
