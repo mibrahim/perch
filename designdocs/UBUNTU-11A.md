@@ -84,3 +84,31 @@ How to read the result, after switching the laptop off and starting Perch again:
 
 Both need a Perch kernel built by this project (patched shutdown, CMA, or a small framebuffer driver of its
 own). simpledrm itself would take the clocks, regulators and power domains from the node.
+
+## Installing Ubuntu to the internal disk (2026-12-18)
+
+What was found (QEMU, with Perch's real internal-disk layout, Ubuntu 26.04.1 desktop, no UEFI):
+
+* **Casper makes a partition.** Ubuntu's startup (casper) finds its media on a partition of a disk and then makes
+  a "writable" ext4 partition of all the free space of that disk, unless the command line has `nopersistent`.
+  That is the first thing the Ubuntu installer then sees (a full `vda5`), and it leaves no free space to install
+  to. Perch now adds `nopersistent` to every casper kernel's arguments (not when `persistent` is there).
+  A Chromebook whose Ubuntu was started by an earlier Perch may already have such a partition: look with
+  `cgpt show /dev/mmcblk0`; a partition without a name after the Perch ones, with ext4 label `writable`, can be
+  deleted.
+* **The installer's disk page.** Without a file it offers only manual partitioning, and the boot-loader device
+  list greys out the disk (BIOS mode needs a `bios_grub` partition at the start). With an autoinstall file the
+  desktop installer skips those pages and installs where the file says. The file Perch gives it
+  (`initramfs/ubuntu.sh`) keeps every existing partition (offset, size and **type**: curtin otherwise rewrites
+  the type of each partition it is not told, which would have turned Perch's ChromeOS kernel partitions into
+  ordinary ones), makes one ext4 root in the largest free gap, sets `grub_device` on the disk (curtin installs no
+  GRUB on arm64 without UEFI), and leaves language, keyboard, network, user and time zone to the user.
+* **`source` must not be interactive.** The mirror step waits for the source page, which the desktop installer
+  does not show once an autoinstall file is loaded; the installer then hangs on its last page. `source`, `apt`
+  (no geoip, offline fallback) are set in the file.
+* **Why the file is not at /run/perch from conf.d.** casper's conf.d is sourced before /init mounts the tmpfs on
+  /run; `casper/zz-perch-modules` copies the file there from a background shell once `/run/initramfs` exists.
+* **The installed system** uses dracut: `/etc/dracut.conf.d/90-perch.conf` has `force_drivers` for the two PMIC
+  regulators and usb_storage/uas (the initramfs then has them and `rd.driver.pre=` lines for them), and the
+  names are also appended to `/etc/initramfs-tools/modules`. flash-kernel is purged, as it fails on machines it
+  does not know.

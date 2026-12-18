@@ -1,3 +1,18 @@
 # Perch (conf/conf.d, sourced by /init): on a MediaTek Chromebook the PMIC regulators have platform-only
 # aliases, so the device tree's of: modalias does not load them; add them to the modules this initramfs loads.
 for m in mt6358-regulator mt6359-regulator usb_storage uas; do echo $m >> /conf/modules; done
+
+# Perch's autoinstall file for this installer (initramfs/ubuntu.sh, in /perch-ubuntu): the installer reads it from
+# /run/perch. flash-kernel, which curtin runs in the new system, fails on machines it does not know (Chromebooks);
+# this makes it see a machine it has nothing to do for.
+# conf.d is sourced before /init mounts the tmpfs on /run (and moves it to the live system later), so the files
+# are put there by a background shell once /run/initramfs, which /init makes right after that mount, exists.
+if [ -f /perch-ubuntu/autoinstall.yaml ]; then
+	(
+		n=0
+		while [ ! -d /run/initramfs ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+		mkdir -p /run/perch /run/systemd/system.conf.d
+		cp /perch-ubuntu/autoinstall.yaml /run/perch/autoinstall.yaml
+		printf '%s\n' '[Manager]' 'DefaultEnvironment="FK_MACHINE=linux,dummy-virt"' > /run/systemd/system.conf.d/90-perch.conf
+	) &
+fi

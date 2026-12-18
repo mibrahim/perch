@@ -57,7 +57,7 @@ PERCH_MIB = 128   # FAT32 PERCH partition: bundle, logs, settings
 # the "lite" image, for a small stick kept for rescue and updates: smaller partitions (FAT16 PERCH), no ISO
 LITE_KERN_MIB, LITE_PERCH_MIB = 32, 16
 # files of initramfs/ that are also in the bundle's lib/ (and in the initramfs's lib/perch/)
-LIB_SCRIPTS = ("grub.awk", "dtb.sh", "perchfs.sh", "menu.sh", "gui.sh", "selfinstall.sh", "autolog.sh")
+LIB_SCRIPTS = ("grub.awk", "dtb.sh", "perchfs.sh", "menu.sh", "gui.sh", "selfinstall.sh", "ubuntu.sh", "autolog.sh")
 
 
 def perch_version():

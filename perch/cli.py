@@ -53,12 +53,12 @@ def cmd_test(a):
     chosen = flavours(a.kernel, a.board)
     if a.iso_image:
         sys.exit(qemutest.run_iso_image(os.path.abspath(a.iso_image), entry=a.entry, minutes=a.minutes,
-                                        every=a.every, suffix=a.suffix))
+                                        every=a.every, suffix=a.suffix, install_free=a.install_free))
     if a.iso:
         if len(chosen) > 1:
             raise SystemExit("--iso needs one kernel, not all")
         sys.exit(qemutest.run_iso(chosen[0], os.path.abspath(a.iso), entry=a.entry, minutes=a.minutes,
-                                  every=a.every, suffix=a.suffix))
+                                  every=a.every, suffix=a.suffix, install_free=a.install_free))
     if a.interactive and len(chosen) > 1:
         raise SystemExit("--interactive needs one kernel, not all")
     rc = 0
@@ -138,6 +138,9 @@ def main(argv=None):
     t.add_argument("--entry", default=r"Try or Install|^Graphical install  \[", help="--iso: regex for the menu entry to start")
     t.add_argument("--minutes", type=int, default=60, help="--iso: how long to watch it boot")
     t.add_argument("--suffix", default="", help="--iso and --iso-image: handover letters for the entry, e.g. c, s or g")
+    t.add_argument("--install-free", action="store_true",
+                   help="--iso and --iso-image: answer yes when Perch asks to install Ubuntu into the free space "
+                        "of the internal disk (the default answer is no)")
     t.add_argument("--every", type=int, default=60, help="--iso: seconds between screenshots")
     t.set_defaults(func=cmd_test)
 

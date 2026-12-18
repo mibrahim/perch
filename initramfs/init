@@ -50,7 +50,7 @@ PF_LOG=$LOG                 # perchfs.sh logs here too
 SYSBLK=${PERCH_SYSBLK:-/sys/class/block}
 . "${PERCH_LIB:-/lib/perch}/perchfs.sh"  # the PERCH bundle: stage 1 loads it, both stages use its helpers
 . "${PERCH_LIB:-/lib/perch}/menu.sh"    # the menu: items, views, settings, model
-for _f in gui selfinstall; do  # optional: a missing file leaves the text menu as it is
+for _f in gui selfinstall ubuntu; do  # optional: a missing file leaves the text menu as it is (ubuntu: after selfinstall)
 	[ -f "${PERCH_LIB:-/lib/perch}/$_f.sh" ] && . "${PERCH_LIB:-/lib/perch}/$_f.sh"
 done
 
@@ -1081,6 +1081,13 @@ wifi_status() { # DTB
 # di-keep.gz keeps ChromeOS kernel partitions marked through guided partitioning; di-media.gz makes an
 # installer whose media is a DEBIAN-ISO partition of an internal disk or SD card find it (the installer's
 # own search finds one on USB); ub-modules.gz loads the PMIC regulator modules casper's initramfs does not.
+add_initrd_files() { # FILE...: appends these gzipped archives to INITRD; changes INITRD; true if so
+	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 1
+	# through a new file: the initramfs so far may itself be the one made by an earlier call
+	cat "$INITRD" "$@" > $RUN/initrd.new 2>>"$LOG" && mv $RUN/initrd.new $RUN/installer.initrd || return 1
+	INITRD=$RUN/installer.initrd
+}
+
 add_installer_overlay() { # NAME...: the archives, from the bundle or else the initramfs; changes INITRD; true if so
 	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 1
 	_ov_files=""; _ov_names=""
@@ -1091,9 +1098,7 @@ add_installer_overlay() { # NAME...: the archives, from the bundle or else the i
 		else log "installer: $_ov_n is missing"; fi
 	done
 	[ -n "$_ov_files" ] || return 1
-	# through a new file: the initramfs so far may itself be the one made by an earlier call
-	if cat "$INITRD" $_ov_files > $RUN/initrd.new 2>>"$LOG" && mv $RUN/initrd.new $RUN/installer.initrd; then
-		INITRD=$RUN/installer.initrd
+	if add_initrd_files $_ov_files; then
 		log "installer: added to the initramfs:$_ov_names"
 	else
 		log "installer: could not add to the initramfs:$_ov_names"
@@ -1156,6 +1161,8 @@ boot_entry() { # N FLAGS (see the menu)
 	fi
 	[ "$KIND" = self ] && ARGS="$ARGS perch.handover=${flags:-default}"
 	installer_additions "$flags"  # before unpack_kernel: it knows an installer by its kernel's path on the media
+	# Ubuntu's installer: the offer of an autoinstall file (ubuntu.sh), before the edit prompt shows ARGS
+	case "$KERNEL" in */casper/*) have_fn ub_offer && ub_offer "$flags";; esac
 	unpack_kernel || { out "Could not unpack the kernel (see $LOG)."; return 1; }
 	log_capture "$flags"
 	choose_dtb "$flags"

@@ -250,6 +250,18 @@ or remove an installer partition: what the internal disk got at install time sta
   menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC. *On the HP 11a, 0.2.0
   started the Ubuntu 26.04 live desktop from the internal disk (not yet tried from a second stick); installing
   from it has not been tested.*
+* **Ubuntu 26.04 to the internal disk:** Ubuntu's installer, started without UEFI, cannot choose the
+  internal disk by itself. Perch prepares it: the disk needs **12 GiB of unpartitioned space** after Perch's
+  own partitions. Choose the Ubuntu installer in the Perch menu (the entry that says Install Ubuntu); Perch asks
+  whether to install into the free space of the internal disk. Type **yes**. The installer then asks its
+  usual questions (language, keyboard, network, name and password, time zone), shows a summary and installs.
+  Perch's own partitions are kept. The installed Ubuntu appears in Perch's menu and starts from there (Perch
+  starts its kernel and initramfs; no boot loader is installed). Pressing Enter at the question starts the
+  installer as before, and the letter **p** (see above) skips the question. Perch also starts any Ubuntu with
+  `nopersistent`: otherwise Ubuntu's startup turns all the free space of the disk into a partition named
+  "writable". The installed system's initramfs is built with the MediaTek PMIC regulator drivers. This was
+  tested end to end in QEMU (install without UEFI to a virtual disk, then started from Perch to the login
+  screen); it has not been tested on a Chromebook.
 
 ![Debian 13 with Xfce on an HP Chromebook 11a, installed with Perch's built-in installer and started by Perch](designdocs/screenshots/hw-11a-debian-xfce.jpg)
 

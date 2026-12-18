@@ -18,7 +18,11 @@ installer came up is judged from the screenshots (distributions send their boot 
 screen, not the serial port). While it runs, a "shift" key is sent every few seconds so the guest
 does not blank its screen. Two files in the work directory steer it: "stop" ends the run early;
 "keys" is read, typed on the virtual keyboard and deleted (one key combination per line, such as
-"ret" or "ctrl alt t", or "type TEXT")."""
+"ret" or "ctrl alt t", or "type TEXT").
+
+For an Ubuntu (casper) installer, Perch may first ask whether to install Ubuntu into the free space of the
+internal disk (initramfs/ubuntu.sh). The test answers with an empty line, which starts Ubuntu without that;
+--install-free answers yes."""
 
 import os
 import re
@@ -57,8 +61,13 @@ def _wait(q, work, seconds):
             q.send_key("shift")
 
 
+# Perch's question for a casper installer (ubuntu.sh): the answer is typed; kexec's line follows it
+UBUNTU_QUESTION_RE = r"Type yes, or press Enter to start Ubuntu"
+KEXEC_RE = r"kexec: loaded|kexec -l failed|Boot failed"
+
+
 def run(info, iso, work, entry=r"Try or Install", minutes=60, every=60, smp=4, memory="4G",
-        timeout=900, suffix=""):
+        timeout=900, suffix="", install_free=False):
     shots = os.path.join(work, "shots")
     shutil.rmtree(shots, ignore_errors=True)
     os.makedirs(shots)
@@ -123,7 +132,12 @@ def run(info, iso, work, entry=r"Try or Install", minutes=60, every=60, smp=4, m
                 log("no entry matches %r" % entry)
                 return 1
             con.send(chosen[0][0] + suffix + "\n")  # suffix: Perch's handover letters
-            k = con.wait_for(r"kexec: loaded|kexec -l failed|Boot failed", 600, start=pos)
+            k = con.wait_for(UBUNTU_QUESTION_RE + "|" + KEXEC_RE, 600, start=pos)
+            if k and re.search(UBUNTU_QUESTION_RE, k.group(0)):
+                log("Perch asks about the autoinstall; answering %s" % ("yes" if install_free else "no"))
+                time.sleep(qemutest.MENU_SETTLE)  # the prompt is printed before Perch reads the line
+                con.send(("yes" if install_free else "") + "\n")
+                k = con.wait_for(KEXEC_RE, 600, start=k.end())
             said = con.buf[pos:k.end() if k else None]
             for line in re.findall(r"^ +(?:kernel|initrd|dtb|tree|call|args) .*?$", said, re.M):
                 log("Perch: " + line.strip())

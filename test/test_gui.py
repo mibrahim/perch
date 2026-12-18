@@ -199,7 +199,7 @@ class FontTest(unittest.TestCase):
     """Every character Perch itself writes into the graphical menu is in the menu's fonts."""
 
     SOURCES = ("initramfs/init", "initramfs/menu.sh", "initramfs/gui.sh", "initramfs/selfinstall.sh",
-               "initramfs/perchfs.sh", "initramfs/dtb.sh", "initramfs/grub.awk", "menu/perch-gui.c")
+               "initramfs/ubuntu.sh", "initramfs/perchfs.sh", "initramfs/dtb.sh", "initramfs/grub.awk", "menu/perch-gui.c")
 
     def font_characters(self):
         """The characters every enabled Montserrat font has, from the generator options each file records."""

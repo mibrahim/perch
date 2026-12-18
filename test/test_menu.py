@@ -187,6 +187,7 @@ class MenuTest(unittest.TestCase):
         script = '. "$PERCH_LIB/init"\n' + HEADER + ("scan\n" if scan else "") + body + "\n"
         full = {"PATH": self.bin, "PERCH_SOURCE_ONLY": "1", "PERCH_RUN": self.run,
                 "PERCH_LIB": os.path.join(ROOT, "initramfs"), "PERCH_SYSBLK": self.sys,
+                "SI_SYS": self.sys, "SI_DEV": self.dev,  # the installers' disk helpers never read the host's disks
                 "PERCH_MNT": self.mnt, "BLKID_TABLE": self.blkid}
         full.update(env or {})
         r = subprocess.run([os.path.join(self.bin, "ash"), "-c", script, "t"], capture_output=True,
