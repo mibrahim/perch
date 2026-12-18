@@ -1,0 +1,3 @@
+# Perch (conf/conf.d, sourced by /init): on a MediaTek Chromebook the PMIC regulators have platform-only
+# aliases, so the device tree's of: modalias does not load them; add them to the modules this initramfs loads.
+for m in mt6358-regulator mt6359-regulator usb_storage uas; do echo $m >> /conf/modules; done

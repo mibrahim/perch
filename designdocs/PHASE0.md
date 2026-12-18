@@ -120,10 +120,10 @@ test options: the letters below and the handover self-test ("Perch itself").
 | `c` | clean shutdown before the jump: unmount, sync, release the framebuffer console |
 | `u` | `c`, and unbind the display driver |
 | `s` | `kexec_file_load` (takes no device tree) |
-| `p` | an installer in a `DEBIAN-ISO` partition starts unchanged, without Perch's media search added to its initramfs |
+| `p` | a Debian installer starts unchanged, without Perch's additions to its initramfs (the media search in a `DEBIAN-ISO` partition); an Ubuntu (casper) installer without its regulator modules |
 | `g` | for finding out why a started system shows nothing: it saves its kernel messages to `PERCH` for 3 minutes (see [UBUNTU-11A.md](UBUNTU-11A.md)), and `kexec` logs where it puts everything |
 | `v` | add `initcall_debug ignore_loglevel` to the started kernel's command line (before a `---`), and `console=tty1` if the entry names no console, as the installer's does not |
-| `e` | edit the command line first |
+| `e` | edit the command line first (Backspace erases; keys it cannot use, such as arrows, are refused and asked again) |
 
 `k` (when Perch runs from a USB drive) starts the self-test; when Perch is installed on the internal disk, `k`
 means "keep Perch" and the self-test is only reachable by its number.

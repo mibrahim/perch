@@ -342,6 +342,59 @@ class MenuTest(unittest.TestCase):
                 'kill $late && echo "$CHOICE_TTY $CHOICE $((end - start < 5))"\n')
         self.assertEqual(self.ash(body).strip(), "gui 1 1")
 
+    def edit_run(self, *lines):
+        """Each line is sent to the console FIFO, then read_choice reads it in edit mode; prints the answers."""
+        fifo = os.path.join(self.dev, "tty9")
+        if not os.path.exists(fifo):
+            os.mkfifo(fifo)
+        body = 'exec 8<>"$PERCH_DEV/tty9"; TTYS=tty9\n'
+        for i, data in enumerate(lines):
+            path = os.path.join(self.tmp, "keys%d" % i)
+            with open(path, "wb") as f:
+                f.write(data)
+            body += 'cat "%s" >&8; read_choice "" edit; echo "[$CHOICE_TTY][$CHOICE]"\n' % path
+        return self.ash(body, env={"PERCH_DEV": self.dev}).splitlines()
+
+    def test_edit_mode_takes_a_plain_line(self):
+        self.assertEqual(self.edit_run(b'cat a\\b "c d"\n'), ['[tty9][cat a\\b "c d"]'])
+
+    def test_edit_mode_backspace_and_del_erase_the_character_before_them(self):
+        self.assertEqual(self.edit_run(b"abc\010\010X\177Y\n", b"\010\010quiet\n", b"a\tb\n", b"\177\n"), [
+            "[tty9][aY]", "[tty9][quiet]", "[tty9][a b]", "[tty9][]"])
+
+    def test_edit_mode_refuses_arrow_keys_and_takes_the_next_good_line(self):
+        refused = "[tty9][\001]"  # REJECT: the escape and the arrow are not dropped, the line is refused
+        self.assertEqual(self.edit_run(b"\033[A\n", b"ls\033[D -l\n", b"ls -l\n"),
+                         [refused, refused, "[tty9][ls -l]"])
+
+    def test_edit_mode_empty_line_keeps_and_a_typed_pause_is_a_line(self):
+        self.assertEqual(self.edit_run(b"\n", b"pause\n"), ["[tty9][]", "[tty9][pause]"])
+
+    def test_edit_prompt_keeps_or_changes_the_command_line(self):
+        fifo = os.path.join(self.dev, "tty9")
+        if not os.path.exists(fifo):
+            os.mkfifo(fifo)
+        keys = os.path.join(self.tmp, "keys")
+        with open(keys, "wb") as f:
+            f.write(b"\033[D\nroot=/dev/sda2\n")
+        body = ('exec 8<>"$PERCH_DEV/tty9"; TTYS=tty9; ARGS="quiet splash"\n'
+                'cat "%s" >&8; edit_arguments; echo "ARGS=[$ARGS]"\n') % keys
+        self.assertEqual(self.ash(body, env={"PERCH_DEV": self.dev}).splitlines(), [
+            "Command line (empty line keeps it):", "  quiet splash", "> Line not taken: it has keys this prompt "
+            "can't use (arrow keys don't move here; only Backspace works).",
+            "Command line unchanged, type it again, or press Enter to keep:", "  quiet splash",
+            "> Command line changed:", "  root=/dev/sda2", "ARGS=[root=/dev/sda2]"])
+
+    def test_menu_mode_drops_control_bytes_and_pauses_on_escape(self):
+        fifo = os.path.join(self.dev, "tty9")
+        if not os.path.exists(fifo):
+            os.mkfifo(fifo)
+        keys = os.path.join(self.tmp, "keys")
+        with open(keys, "wb") as f:
+            f.write(b"\001junk\n\033x\n3\n")
+        body = 'exec 8<>"$PERCH_DEV/tty9"; TTYS=tty9\ncat "%s" >&8; read_choice ""; echo "[$CHOICE_TTY][$CHOICE]"\n' % keys
+        self.assertEqual(self.ash(body, env={"PERCH_DEV": self.dev}).splitlines(), ["[tty9][3]"])
+
     def test_screen_console_is_back_before_the_menu_says_what_starts(self):
         body = ('gui_stop() { echo "stop [$TTYS]"; }; TTYS=" ttyS0 tty1"\n'
                 'gui_begin; echo "menu [$TTYS]"; GUI_UP=1; gui_leave; echo "after [$TTYS]"\n')
@@ -363,10 +416,48 @@ class MenuTest(unittest.TestCase):
             "[DEBIAN-ISO mmcblk0p4] di-keep.gz di-media.gz",  # internal: the installer must also find its media
             "[DEBIAN-ISO sda3] di-keep.gz",                   # on a stick it finds the media by itself
             "[- sdc] di-keep.gz",                             # a Debian ISO on a stick of the user's
-            "[ROOT sdc] ", "[ROOT mmcblk0p3] ",               # another distro's installer, an installed system
+            "[ROOT sdc] ub-modules.gz", "[ROOT mmcblk0p3] ",  # casper (Ubuntu) on any board; an installed system
             "[- sdc] di-keep.gz",
             "[- sdc] installer: unchanged, without Perch's additions",
             "[- sdc] installer: unchanged, without Perch's additions"])
+
+    def test_casper_installers_get_the_modules_fragment_with_or_without_letter_p(self):
+        body = ('log() { :; }; add_installer_overlay() { echo "added $*"; }\n'
+                'drive_of() { echo internal; }\n'
+                'run() { GPTNAME=$1 ROOTP=$2 KERNEL=$3; echo "[$1 $2] $(installer_additions "$4")"; }\n'
+                'run - sda2 /mnt/sda2/casper/vmlinuz\n'
+                'run ROOT mmcblk0p3 /mnt/mmcblk0p3/casper/vmlinuz v\n'
+                'run - sdc /mnt/sdc/casper/vmlinuz p\n'
+                'run ROOT sdc /mnt/sdc/vmlinuz\n')
+        self.assertEqual(self.ash(body).splitlines(), [
+            "[- sda2] added ub-modules.gz",
+            "[ROOT mmcblk0p3] added ub-modules.gz",
+            "[- sdc] installer: unchanged, without Perch's additions",
+            "[ROOT sdc] "])
+
+    def test_boot_entry_adds_to_a_casper_initrd_whose_kernel_it_unpacks(self):
+        # Ubuntu's vmlinuz is compressed: unpack_kernel replaces KERNEL with a file whose path says nothing
+        body = ('log() { :; }; add_installer_overlay() { echo "added $*"; }; drive_of() { echo internal; }\n'
+                'unpack_kernel() { KERNEL=$RUN/u.Image; }; log_capture() { :; }; choose_dtb() { :; }\n'
+                'wifi_status() { echo absent; }; release_all() { :; }; sync() { :; }; autolog_release() { :; }\n'
+                'kexec() { :; }; have_fn() { return 1; }\n'
+                'mkdir -p $RUN/e\n'
+                "printf \"KIND=grub\\nKERNEL=/mnt/sda4/casper/vmlinuz\\nINITRD=/mnt/sda4/casper/initrd\\n"
+                "DTB=\\nARGS=quiet\\nTITLE=Ubuntu\\nKEY=iso\\nGPTNAME=PERCH-ISO\\nROOTP=sda4\\n\" > $RUN/e/1\n"
+                'boot_entry 1 ""; :\n')
+        self.assertIn("added ub-modules.gz", self.ash(body).splitlines())
+
+    def test_casper_fragment_appends_to_the_modules_file(self):
+        with open(os.path.join(ROOT, "initramfs", "casper", "zz-perch-modules")) as f:
+            fragment = f.read()
+        self.assertNotIn("exit", fragment)
+        self.assertNotIn("set -e", fragment)
+        path = os.path.join(self.tmp, "modules")
+        self.write(path, "e1000\nusb_storage\n")
+        self.write(os.path.join(self.tmp, "fragment.sh"), fragment.replace("/conf/modules", path))
+        body = '. "%s/fragment.sh"; echo "status $?"; cat "%s"\n' % (self.tmp, path)
+        self.assertEqual(self.ash(body).splitlines(), [
+            "status 0", "e1000", "usb_storage", "mt6358-regulator", "mt6359-regulator", "usb_storage", "uas"])
 
     def test_letter_g_adds_the_log_capture_after_the_other_additions(self):
         for name, text in (("initrd", "I"), ("di-keep.gz", "K"), ("di-log.gz", "L")):

@@ -29,7 +29,7 @@ installers on internal storage, SD cards and USB sticks, and starts the one you 
 | Install Perch to the internal drive (eMMC), start from it without the stick | works |
 | Update Perch from a newer stick, without erasing | works |
 | Install Debian 13 with the built-in installer, then start it through Perch | works (Xfce desktop, Wi-Fi) |
-| Ubuntu 26.04 installers (Server and Desktop) | black screen after the handover, under investigation ([notes](designdocs/UBUNTU-11A.md)) |
+| Ubuntu 26.04 installers (Server and Desktop) | 0.2.0: the Desktop ISO reaches its graphical login from the internal disk, with display, trackpad and USB; installing it, and Server, not tested ([notes](designdocs/UBUNTU-11A.md)) |
 | Repair, the lite image, the large countdown, log capture (`g`) | works |
 | Rescue login, from the stick and from the internal drive | works |
 
@@ -247,8 +247,9 @@ or remove an installer partition: what the internal disk got at install time sta
   space**, never the entire disk, and leave the partitions named `PERCH...` and `DEBIAN-ISO` alone. If the
   installer says it cannot install a boot loader, continue: that is expected, Perch is the boot loader.
 * **Another distro:** write its installer ISO to a second USB stick, plug it in, and choose it in the Perch
-  menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC. *On the HP 11a, the
-  Ubuntu 26.04 live installer started by Perch showed a black screen; not solved yet.*
+  menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC. *On the HP 11a, 0.2.0
+  started the Ubuntu 26.04 live desktop from the internal disk (not yet tried from a second stick); installing
+  from it has not been tested.*
 
 ![Debian 13 with Xfce on an HP Chromebook 11a, installed with Perch's built-in installer and started by Perch](designdocs/screenshots/hw-11a-debian-xfce.jpg)
 

@@ -1,7 +1,25 @@
-# Ubuntu 26.04.1 on the HP Chromebook 11a: black screen
+# Ubuntu 26.04.1 on the HP Chromebook 11a: black screen (solved)
 
 Started by Perch, Ubuntu's server and desktop installers show nothing on the 11a (MT8183). Logs:
 `designdocs/hw-logs/2026-11-27-ubuntu-server/`. Status: **cause unknown**. Written 2026-11-27.
+
+## Cause found (2026-12-17)
+
+Ubuntu 26.04's `mt6358-regulator` module has only the alias `platform:mt6358-regulator`, while the device tree's
+PMIC node gives the device an `of:` modalias, so udev never loads it. Without the PMIC regulators the eMMC, USB,
+power domains, display and GPU stay deferred, and casper finds no medium. The kernel was not at fault. Seen over
+the serial port (SuzyQ); loading the module from casper's initramfs brought Ubuntu to its desktop on the 11a.
+
+Perch now appends `ub-modules.gz` to a casper entry's initramfs (letter `p` leaves it off). It loads
+`mt6358-regulator` (mt8183, mt8186), `mt6359-regulator` (mt8192, mt8195), `usb_storage` and `uas`. An Ubuntu
+installed to disk builds its own initramfs, which this does not change.
+
+**Passed on hardware** (HP 11a, build `5171098b`, the image with `--additional-iso` of the desktop ISO): Perch
+installed to the eMMC with the Ubuntu installer, then "Install Ubuntu" from the internal disk's menu booted
+through the splash to the graphical login, with display, trackpad and USB working, nothing done by hand.
+Installing Ubuntu from there has not been tested.
+
+The sections below are the notes from before the cause was known.
 
 ## What is known
 

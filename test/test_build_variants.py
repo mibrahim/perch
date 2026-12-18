@@ -93,6 +93,16 @@ class InstallerOverlayTest(unittest.TestCase):
         for name in (b"usr/lib/debian-installer-startup.d/S34perch-media\0", b"usr/bin/perch-media\0"):
             self.assertIn(name, media)
 
+    def test_casper_modules_archive(self):
+        data = gzip.decompress(build.di_overlay("ub-modules.gz"))
+        self.assertTrue(data.startswith(b"070701"))
+        name = b"conf/conf.d/zz-perch-modules\0"
+        at = data.index(name)
+        self.assertEqual(int(data[at - 110 + 14:at - 110 + 22], 16) & 0o777, 0o644)  # the cpio header's mode
+        with open(os.path.join(build.REPO, "initramfs", "casper", "zz-perch-modules"), "rb") as f:
+            self.assertIn(f.read(), data)
+        self.assertIn("ub-modules.gz", build.INITRAMFS_OVERLAYS)  # Perch's initramfs carries it for installer_additions
+
     def test_partitioner_keeps_chromeos_kernel_partitions(self):
         hook = os.path.join(build.REPO, "initramfs", "debian-installer", "partman-cros-keep")
         with tempfile.TemporaryDirectory() as d:

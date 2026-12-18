@@ -301,6 +301,8 @@ class SelfInstallTest(unittest.TestCase):
                   'SI_SYS="$3"; SI_DEV="$4"; SI_MOUNTS="$5"; SI_CGPT=cgpt\n'
                   'OWN_DISK="$6"; OWN_KPART="$7"; VERSION="$8"; LATE_SAVE=""\n'
                   '. "$2/initramfs/selfinstall.sh"\n'
+                  # the menu reads /dev/NAME with blkid: never the labels of the host's own disks
+                  'iso_volume() { :; }\n'
                   + NO_REREAD + MOCK + extra + "\n" + body + "\n")
         mounts_file = os.path.join(self.tmp, "mounts-file")
         with open(mounts_file, "w") as f:
@@ -753,8 +755,7 @@ class SelfInstallTest(unittest.TestCase):
         with open(os.path.join(mnt, "sda3", ".disk", "info"), "w") as f:
             f.write('Debian GNU/Linux 13.8.0 "Trixie" - Official arm64 NETINST\n')
         # partition 4 has no .disk/info, only a volume label; partition 5 has neither
-        names = ('MNT=%s\nblkid() { for _a in "$@"; do _d=$_a; done; case $_d in */sda4) echo OTHERLINUX-42;; esac; }\n'
-                 % mnt)
+        names = 'MNT=%s\niso_volume() { case $1 in sda4) echo OTHERLINUX-42;; esac; }\n' % mnt
         out = self.run_ash("install_perch; echo RC=$?\n", stdin="2\nno\n", extra=names)
         self.assertIn("  1) Perch with the Debian 13.8.0 netinst installer (default)\n"
                       "  2) Perch with the OTHERLINUX-42 installer\n"

@@ -206,6 +206,8 @@ DI_OVERLAYS = {
     # only for an installer whose media is a DEBIAN-ISO partition: its media search looks there too
     "di-media.gz": (("S34perch-media", "usr/lib/debian-installer-startup.d/S34perch-media", 0o755),
                     ("perch-media", "usr/bin/perch-media", 0o755)),
+    # for a casper (Ubuntu) installer, any board: the PMIC regulator modules its initramfs does not load
+    "ub-modules.gz": (("../casper/zz-perch-modules", "conf/conf.d/zz-perch-modules", 0o644),),
     # menu letter g, any system: saves the started kernel's messages to PERCH (initramfs/target-log/). Only in
     # the bundle: it carries a BusyBox of its own, which the kernel partition has no room to hold twice
     "di-log.gz": (("../target-log/conf.d", "conf/conf.d/zz-perch-log", 0o644),
@@ -214,7 +216,8 @@ DI_OVERLAYS = {
                   ("../target-log/loop", "perch-log/loop", 0o755),
                   (BUSYBOX, "perch-log/busybox", 0o755)),
 }
-INITRAMFS_OVERLAYS = ("di-keep.gz", "di-media.gz")  # also in Perch's initramfs (the others: bundle only)
+# also in Perch's initramfs, where installer_additions finds them (the others: bundle only)
+INITRAMFS_OVERLAYS = ("di-keep.gz", "di-media.gz", "ub-modules.gz")
 
 
 def di_overlay(name, busybox=None):

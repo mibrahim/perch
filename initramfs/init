@@ -79,7 +79,10 @@ HANDOVER=$(arg handover "")
 VIEW=0       # what the menu shows: 0 main, a submenu's number, the More or Settings page, or "test"
 SELF_N=""    # number of the "Perch itself" entry
 ESC=$(printf '\033')
+BS=$(printf '\010'); DEL=$(printf '\177'); TAB=$(printf '\t')  # keys of the edit prompt (erase_keys)
+REJECT=$(printf '\001')  # read_choice's answer for an edit line it cannot take: never typed as a line
 MNT=${PERCH_MNT:-/mnt}   # where the scanned filesystems are mounted: MNT/PARTITION
+DEVDIR=${PERCH_DEV:-/dev}  # where the consoles are (/dev/NAME); a test puts a FIFO there
 WAIT_SECS=""; DEF_N=""; DEF_NAME=""; HAVE_SYS=0; OFFER_KIND=""; OFFER_LABEL=""; RESCUE_N=""; MORE_ID=0; SET_ID=0
 [ -n "$(arg debug "")" ] && { exec 2>>"$LOG"; set -x; }
 
@@ -121,16 +124,34 @@ countdown() { # SECS
 	echo "timeout $DEFAULT" > $RUN/choice
 }
 
+# the edit prompt's line with its keys applied, in EC_OUT: Backspace and DEL erase the character before them (at
+# the start of the line they erase nothing), a Tab is a space. Other control bytes stay: edit_arguments refuses those.
+erase_keys() { # LINE
+	_ek_s=$1; _ek_o=""
+	while [ -n "$_ek_s" ]; do
+		_ek_c=${_ek_s%"${_ek_s#?}"}
+		_ek_s=${_ek_s#?}
+		case "$_ek_c" in
+		"$BS"|"$DEL") _ek_o=${_ek_o%?};;
+		"$TAB") _ek_o="$_ek_o ";;
+		*) _ek_o="$_ek_o$_ek_c";;
+		esac
+	done
+	EC_OUT=$_ek_o
+}
+
 # reads one line from whichever console answers first, or the graphical menu; sets CHOICE and CHOICE_TTY.
 # $1 = countdown seconds or empty. Without the graphical menu the countdown is here; with it, the graphical
 # menu runs the countdown itself (TIMEOUT, DEFAULT). A line that starts with ESC (arrow keys send one) is
 # "pause": the countdown stops and the menu waits for a choice.
+# $2 = edit: the edit prompt (edit_arguments). Its lines are not filtered and there is no pause: the line
+# after erase_keys is taken, or REJECT if it still has a control byte (arrow keys are not dropped silently).
 read_choice() {
 	rm -f $RUN/choice
 	mkfifo $RUN/choice
 	# held open for reading and writing: no open() can block here, so no signal can interrupt one
 	exec 3<>$RUN/choice
-	_rc_secs=$1
+	_rc_secs=$1; _rc_edit=$2
 	# the graphical menu (when main asked for it) answers on the same FIFO, as "gui KEY" or "gui !failed"
 	if [ -n "$GUI_WANT" ]; then GUI_WANT=""; GUI_UP=1; gui_start $RUN/choice; _rc_secs=""; fi
 	while :; do
@@ -138,10 +159,16 @@ read_choice() {
 		for t in $TTYS; do
 			# a console that cannot be read stays silent; lines with control bytes (serial noise) are dropped
 			( while read -r line; do
+				if [ -n "$_rc_edit" ]; then
+					erase_keys "$line"
+					case "$EC_OUT" in *[![:print:]]*) printf '%s %s\n' "$t" "$REJECT" > $RUN/choice;;
+						*) printf '%s %s\n' "$t" "$EC_OUT" > $RUN/choice;; esac
+					break
+				fi
 				case "$line" in "$ESC"*) echo "$t pause" > $RUN/choice; break;; esac
 				case "$line" in *[![:print:]]*) continue;; esac
 				echo "$t $line" > $RUN/choice; break
-			done < "/dev/$t" ) 2>/dev/null &
+			done < "$DEVDIR/$t" ) 2>/dev/null &
 			pids="$pids $!"
 		done
 		if [ -n "$_rc_secs" ]; then
@@ -154,7 +181,7 @@ read_choice() {
 		# Only these are waited for: the delayed log save must keep running. With the screen as the only
 		# console and the graphical menu up there are none, and a bare "wait" would wait for that save.
 		if [ -n "$pids" ]; then kill $pids 2>/dev/null; wait $pids 2>/dev/null; fi
-		[ "$CHOICE" = pause ] || break
+		[ -z "$_rc_edit" ] && [ "$CHOICE" = pause ] || break
 		_rc_secs=""  # Esc: no countdown from now on; the readers wait again
 	done
 	exec 3<&-
@@ -1050,10 +1077,10 @@ wifi_status() { # DTB
 	case $(fdtget -t s "$1" /soc/mmc@11240000 status 2>/dev/null) in disabled) echo disabled;; *) echo okay;; esac
 }
 
-# Perch appends small archives to a Debian installer's initramfs (the kernel unpacks them all):
+# Perch appends small archives to a Debian or casper (Ubuntu) installer's initramfs (the kernel unpacks them all):
 # di-keep.gz keeps ChromeOS kernel partitions marked through guided partitioning; di-media.gz makes an
 # installer whose media is a DEBIAN-ISO partition of an internal disk or SD card find it (the installer's
-# own search finds one on USB).
+# own search finds one on USB); ub-modules.gz loads the PMIC regulator modules casper's initramfs does not.
 add_installer_overlay() { # NAME...: the archives, from the bundle or else the initramfs; changes INITRD; true if so
 	[ -n "$INITRD" ] && [ -f "$INITRD" ] || return 1
 	_ov_files=""; _ov_names=""
@@ -1075,16 +1102,20 @@ add_installer_overlay() { # NAME...: the archives, from the bundle or else the i
 }
 
 # A Debian installer (its files under install.a64, wherever they were found, or the built-in one) gets
-# Perch's additions; letter p leaves it as it is.
+# Perch's additions; a casper (Ubuntu) installer, on any board, gets ub-modules.gz (the PMIC regulator modules,
+# which its initramfs does not load on a MediaTek Chromebook). Letter p leaves either as it is.
 installer_additions() { # FLAGS
-	_ia_media=""
+	_ia_media=""; _ia_files=""
 	if [ "$GPTNAME" = DEBIAN-ISO ]; then
 		case $(drive_of "$ROOTP") in usb:*) ;; *) _ia_media=di-media.gz;; esac
 	fi
-	case "$KERNEL" in */install.a64/*) ;; *) [ -n "$_ia_media" ] || return 0;; esac
+	case "$KERNEL" in */install.a64/*) _ia_files="di-keep.gz $_ia_media";;
+		*) [ -n "$_ia_media" ] && _ia_files="di-keep.gz $_ia_media";; esac
+	case "$KERNEL" in */casper/*) _ia_files="$_ia_files ub-modules.gz";; esac
+	[ -n "$_ia_files" ] || return 0
 	case "$1" in
 		*p*) log "installer: left unchanged (letter p)"; out "installer: unchanged, without Perch's additions";;
-		*) add_installer_overlay di-keep.gz $_ia_media;;
+		*) add_installer_overlay $_ia_files;;
 	esac
 }
 
@@ -1102,6 +1133,20 @@ log_capture() { # FLAGS
 	fi
 }
 
+# The edit prompt (letter e): an empty line keeps the command line; a line is taken once it has only keys the
+# prompt can use (see erase_keys), else it is refused and the prompt asks again.
+edit_arguments() {
+	out "Command line (empty line keeps it):"; out "  $ARGS"
+	while :; do
+		outn "> "
+		read_choice "" edit
+		[ "$CHOICE" = "$REJECT" ] || break
+		out "Line not taken: it has keys this prompt can't use (arrow keys don't move here; only Backspace works)."
+		out "Command line unchanged, type it again, or press Enter to keep:"; out "  $ARGS"
+	done
+	if [ -n "$CHOICE" ]; then ARGS=$CHOICE; out "Command line changed:"; out "  $ARGS"; fi
+}
+
 boot_entry() { # N FLAGS (see the menu)
 	. "$RUN/e/$1"
 	flags=$2
@@ -1110,16 +1155,13 @@ boot_entry() { # N FLAGS (see the menu)
 		DTB=$OWN_FIT_DTB
 	fi
 	[ "$KIND" = self ] && ARGS="$ARGS perch.handover=${flags:-default}"
+	installer_additions "$flags"  # before unpack_kernel: it knows an installer by its kernel's path on the media
 	unpack_kernel || { out "Could not unpack the kernel (see $LOG)."; return 1; }
-	installer_additions "$flags"
 	log_capture "$flags"
 	choose_dtb "$flags"
 	_ws=$(wifi_status "$DTB_PASS"); log "wifi node status in handed-over tree: $_ws"
 	out "wifi node status in handed-over tree: $_ws"
-	case "$flags" in *e*)
-		out "Command line (empty line keeps it):"; out "  $ARGS"; outn "> "
-		read_choice ""; [ -n "$CHOICE" ] && ARGS=$CHOICE;;
-	esac
+	case "$flags" in *e*) edit_arguments;; esac
 	case "$flags" in *v*) ARGS=$(verbose_args "$ARGS");; esac
 	# kexec_file_load builds the next kernel's device tree itself and ignores --dtb, so the older
 	# kexec_load is named explicitly unless "s" asks for the file call
