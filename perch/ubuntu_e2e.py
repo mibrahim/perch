@@ -23,15 +23,27 @@ sys.path.insert(0, REPO)
 from perch import fakefw, image, qemutest, qmp, v0test
 
 IMG = os.environ.get("PERCH_E2E_IMAGE") or os.path.join(REPO, "out", "perch-0.2.0-arm64-ubuntu.img")
-WORK = os.path.join(REPO, "build", "test", "ubinst")
+WORK = os.environ.get("PERCH_E2E_WORK") or os.path.join(REPO, "build", "test", "ubinst")
+MEM = os.environ.get("PERCH_E2E_MEM", "3800M")   # the 11a shows a little under 4 GB usable
+NET = os.environ.get("PERCH_E2E_NET", "off")     # "on": the virtual machine reaches the outside network (updates run)
+# a second plain Ubuntu ISO written raw to a virtual USB stick, for the check that Perch finds and starts it
+RAW_ISO = os.environ.get("PERCH_E2E_RAW_ISO")
 EXTRA = [os.path.join(WORK, "boot0.img"), os.path.join(WORK, "boot1.img")]  # stand-ins for mmcblk0boot0/1
 orig_cmd = v0test.qemu_command
 
 
 def my_cmd(sock, boot, stick=None, internal=None, smp=4, accel=None):
     cmd = orig_cmd(sock, boot, stick, internal, smp, accel)
-    cmd[cmd.index("-m") + 1] = "6G"
-    cmd = [("user,id=net0,restrict=on" if c == "user,id=net0" else c) for c in cmd]
+    cmd[cmd.index("-m") + 1] = MEM
+    if NET != "on":
+        cmd = [("user,id=net0,restrict=on" if c == "user,id=net0" else c) for c in cmd]
+    # guest memory statistics for the host (free, available, swap in and out), and a port the guest can log to
+    cmd += ["-device", "virtio-balloon-pci,id=balloon0,guest-stats-polling-interval=5",
+            "-device", "virtio-serial-pci", "-chardev", "file,id=guestlog,path=" + os.path.join(WORK, "guest.log"),
+            "-device", "virtserialport,chardev=guestlog,name=perch.log"]
+    if RAW_ISO:
+        cmd += ["-drive", "if=none,format=raw,readonly=on,id=rawiso,file=" + RAW_ISO,
+                "-device", "usb-storage,drive=rawiso"]
     for i, p in enumerate(EXTRA):
         cmd += ["-drive", "if=none,format=raw,id=x%d,file=%s" % (i, p), "-device", "virtio-blk-pci,drive=x%d" % i]
     return cmd
@@ -83,10 +95,14 @@ def phase_install():
         m = v0test.wait_menu(s)
         time.sleep(15)
         s.q.send_key("ret")
-        w = s.con.wait_for(r"Choose by number", 300, start=m.end())
-        print(s.con.buf[m.end():][-900:])
-        time.sleep(4)
-        s.q.type_text("2", delay=0.3); time.sleep(0.5); s.q.send_key("ret")
+        choice = os.environ.get("PERCH_E2E_CHOICE", "2")   # "none": the image has no ISO, so no question
+        if choice != "none":
+            w = s.con.wait_for(r"Choose by number", 300, start=m.end())
+            print(s.con.buf[m.end():][-900:])
+            time.sleep(4)
+            s.q.type_text(choice, delay=0.3); time.sleep(0.5); s.q.send_key("ret")
+        else:
+            w = m
         w = s.con.wait_for(r"Type ERASE", 300, start=w.end())
         print(s.con.buf[w.start() - 800:w.end()])
         time.sleep(4)
@@ -120,7 +136,16 @@ def serve(s, pick, answers):
     """Command file loop: shot NAME | click X Y | key K... | type TEXT | quit"""
     cmdf = os.path.join(WORK, "cmd")
     size = None
+    last = 0
     while s.con.p.poll() is None:
+        if time.time() - last >= 15:   # the guest's memory, from the balloon driver
+            last = time.time()
+            try:
+                st = s.q.execute("qom-get", {"path": "/machine/peripheral/balloon0", "property": "guest-stats"})
+                with open(os.path.join(WORK, "mem.log"), "a") as f:
+                    f.write("%d %s\n" % (last, json.dumps(st.get("stats", st))))
+            except Exception as e:
+                pass
         if not os.path.exists(cmdf):
             time.sleep(2)
             continue
@@ -212,7 +237,7 @@ if __name__ == "__main__":
     if ph == "install":
         phase_install()
     elif ph == "ubuntu":
-        phase_menu(r"^Install Ubuntu", True)
+        phase_menu(os.environ.get("PERCH_E2E_ENTRY", r"^Install Ubuntu"), True)
     elif ph == "boot":
         phase_menu(sys.argv[2], False)
     elif ph == "check":

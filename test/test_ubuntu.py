@@ -268,26 +268,42 @@ class UbuntuTest(unittest.TestCase):
         self.assertIn("rc 1", self.ash('ub_autoinstall mmcblk0 2048 1000 128:2:3:aa; echo "rc $?"\n').splitlines())
 
     @unittest.skipUnless(busybox_runs(), "BusyBox does not run here")
-    def test_late_commands_quote_correctly_and_write_the_files(self):
+    def test_the_commands_quote_correctly_and_the_watcher_writes_the_files(self):
         text, doc = self.yaml_of()
         if doc is None:
             self.skipTest("PyYAML is not installed")
         late = doc["late-commands"]
-        self.assertEqual(late[0], "curtin in-target -- apt-get purge -y flash-kernel")
-        self.assertEqual(late[3], "curtin in-target -- update-initramfs -u -k all")
-        self.assertEqual(len(late), 4)
-        # the two file writers run as the installer runs them, with /target in a temporary directory
+        self.assertEqual(late, ["curtin in-target -- apt-get purge -y flash-kernel",
+                                "sh /run/perch/target-watch.sh now",
+                                "curtin in-target -- update-initramfs -u -k all"])
+        self.assertEqual(doc["early-commands"], ["setsid -f sh /run/perch/target-watch.sh >/dev/null 2>&1 </dev/null"])
+        script = os.path.join(self.tmp, "target-watch.sh")
+        with open(script, "w") as f:
+            f.write(self.ash("ub_watcher\n"))
+        # the script as the installer runs it, with /target in a temporary directory
         target = os.path.join(self.tmp, "target")
-        os.makedirs(os.path.join(target, "etc", "initramfs-tools"))
-        os.makedirs(os.path.join(target, "etc", "dracut.conf.d"), exist_ok=True)
-        for cmd in (late[1], late[2]):
-            subprocess.run([os.path.join(self.bin, "ash"), "-c", cmd.replace("/target/", target + "/")],
-                           check=True, env={"PATH": self.bin})
-        with open(os.path.join(target, "etc", "dracut.conf.d", "90-perch.conf")) as f:
-            self.assertEqual(f.read(), 'hostonly="no"\n'
-                             'force_drivers+=" mt6358-regulator mt6359-regulator usb_storage uas "\n')
-        with open(os.path.join(target, "etc", "initramfs-tools", "modules")) as f:
-            self.assertEqual(f.read(), "mt6358-regulator\nmt6359-regulator\nusb_storage\nuas\n")
+        with open(script) as f:
+            body = f.read().replace("/target/", target + "/")
+        with open(script, "w") as f:
+            f.write(body)
+        env = {"PATH": self.bin}
+        ash = os.path.join(self.bin, "ash")
+        # without a system in /target "now" writes nothing; started early, it waits for the system
+        subprocess.run([ash, script, "now"], check=True, env=env)
+        self.assertFalse(os.path.exists(os.path.join(target, "etc", "dracut.conf.d")))
+        waiter = subprocess.Popen([ash, script], env=env)
+        time.sleep(1)
+        self.assertIsNone(waiter.poll())
+        self.assertFalse(os.path.exists(os.path.join(target, "etc", "dracut.conf.d")))
+        self.write(os.path.join(target, "etc", "os-release"), "NAME=Ubuntu\n")
+        self.assertEqual(waiter.wait(30), 0)
+        for _ in range(2):   # the second time (the late command) changes nothing
+            subprocess.run([ash, script, "now"], check=True, env=env)
+            with open(os.path.join(target, "etc", "dracut.conf.d", "90-perch.conf")) as f:
+                self.assertEqual(f.read(), 'hostonly="no"\n'
+                                 'force_drivers+=" mt6358-regulator mt6359-regulator usb_storage uas "\n')
+            with open(os.path.join(target, "etc", "initramfs-tools", "modules")) as f:
+                self.assertEqual(f.read(), "mt6358-regulator\nmt6359-regulator\nusb_storage\nuas\n")
 
     # ---------------------------------------------------------------- ARGS
     @unittest.skipUnless(busybox_runs(), "BusyBox does not run here")
@@ -324,7 +340,7 @@ class UbuntuTest(unittest.TestCase):
         self.assertTrue(data.startswith(original))
         gz = data[len(original):]
         entries = cpio_entries(gzip.decompress(gz))
-        self.assertEqual(sorted(entries), ["perch-ubuntu", "perch-ubuntu/autoinstall.yaml"])
+        self.assertEqual(sorted(entries), ["perch-ubuntu", "perch-ubuntu/autoinstall.yaml", "perch-ubuntu/target-watch.sh"])
         self.assertEqual(entries["perch-ubuntu"][0] & 0o170000, 0o040000)   # a directory
         with open(os.path.join(self.run_dir, "ubuntu", "perch-ubuntu", "autoinstall.yaml"), "rb") as f:
             self.assertEqual(entries["perch-ubuntu/autoinstall.yaml"][1], f.read())
@@ -417,8 +433,10 @@ class UbuntuTest(unittest.TestCase):
     def test_casper_fragment_copies_the_file_and_sets_the_systemd_environment(self):
         with open(os.path.join(ROOT, "initramfs", "casper", "zz-perch-modules")) as f:
             fragment = f.read()
-        self.assertNotIn("exit", fragment)
-        self.assertNotIn("set -e", fragment)
+        # sourced by /init: it must not exit or stop on an error (the zram script inside the here-document may)
+        sourced = fragment[:fragment.index("<<'ZEOF'")] + fragment[fragment.index("\nZEOF\n") + 6:]
+        self.assertNotIn("exit", sourced)
+        self.assertNotIn("set -e", sourced)
         src = os.path.join(self.tmp, "fake-root")
         run2 = os.path.join(self.tmp, "fake-run")
         modules = os.path.join(self.tmp, "modules")
@@ -445,18 +463,86 @@ class UbuntuTest(unittest.TestCase):
         with open(modules) as f:
             self.assertIn("mt6358-regulator", f.read())
 
-    def test_casper_fragment_does_nothing_without_the_file(self):
+    def fragment_run(self, with_file):
+        """Runs the casper fragment on fake /run and /perch-ubuntu; returns the fake /run's parent."""
         with open(os.path.join(ROOT, "initramfs", "casper", "zz-perch-modules")) as f:
             fragment = f.read()
+        src = os.path.join(self.tmp, "fake-root") if with_file else os.path.join(self.tmp, "absent")
         run2 = os.path.join(self.tmp, "fake-run")
+        if with_file:
+            self.write(os.path.join(src, "perch-ubuntu", "autoinstall.yaml"), "version: 1\n")
+        os.makedirs(os.path.join(run2, "run", "initramfs"))
         body = fragment.replace("/conf/modules", os.path.join(self.tmp, "modules")) \
-            .replace("/perch-ubuntu/", os.path.join(self.tmp, "absent", "")) \
+            .replace("/perch-ubuntu/", src + "/perch-ubuntu/") \
             .replace("/run/", run2 + "/run/")
         self.write(os.path.join(self.tmp, "fragment.sh"), body)
         r = subprocess.run([os.path.join(self.bin, "ash"), "-c", '. "%s/fragment.sh"; echo "status $?"'
                             % self.tmp], capture_output=True, text=True, env={"PATH": self.bin})
         self.assertIn("status 0", r.stdout)
-        self.assertFalse(os.path.exists(run2))
+        unit = os.path.join(run2, "run", "systemd", "system", "sysinit.target.wants", "perch-zram.service")
+        for _ in range(100):
+            if os.path.lexists(unit):
+                break
+            time.sleep(0.1)
+        return run2
+
+    def test_casper_fragment_without_the_autoinstall_file_only_adds_the_swap(self):
+        run2 = self.fragment_run(False)
+        self.assertFalse(os.path.exists(os.path.join(run2, "run", "perch", "autoinstall.yaml")))
+        self.assertFalse(os.path.exists(os.path.join(run2, "run", "systemd", "system.conf.d", "90-perch.conf")))
+        unit = os.path.join(run2, "run", "systemd", "system", "sysinit.target.wants", "perch-zram.service")
+        self.assertTrue(os.path.islink(unit))
+        with open(os.path.join(run2, "run", "systemd", "system", "perch-zram.service")) as f:
+            text = f.read()
+        self.assertIn("ExecStart=-/bin/sh ", text)   # the minus: a failure does not fail the unit
+        self.assertTrue(os.path.exists(os.path.join(run2, "run", "perch", "zram.sh")))
+
+    def zram_run(self, tools, meminfo="MemTotal:        3800000 kB\n"):
+        """Runs the zram script on a fake /sys and /proc with the given tool scripts; returns (calls, sysfs dir)."""
+        run2 = self.fragment_run(False)
+        with open(os.path.join(run2, "run", "perch", "zram.sh")) as f:
+            script = f.read()
+        sysdir = os.path.join(self.tmp, "sys")
+        calls = os.path.join(self.tmp, "calls")
+        fakebin = os.path.join(self.tmp, "fakebin")
+        os.makedirs(fakebin)
+        for name, rc in tools.items():
+            self.write(os.path.join(fakebin, name), '#!/bin/sh\necho "%s $*" >> %s\nexit %d\n' % (name, calls, rc))
+            os.chmod(os.path.join(fakebin, name), 0o755)
+        self.write(os.path.join(self.tmp, "meminfo"), meminfo)
+        os.makedirs(os.path.join(sysdir, "block", "zram0"))
+        for f in ("disksize", "comp_algorithm"):
+            self.write(os.path.join(sysdir, "block", "zram0", f), "")
+        body = script.replace("/sys/", sysdir + "/").replace("/proc/meminfo", os.path.join(self.tmp, "meminfo")) \
+            .replace("/dev/zram0", "ZRAM0").replace("/dev/kmsg", os.path.join(self.tmp, "kmsg"))
+        self.write(os.path.join(self.tmp, "zram.sh"), body)
+        # the host's sh, as in the live system (BusyBox's ash would run its own applets before the fakes)
+        r = subprocess.run(["/bin/sh", os.path.join(self.tmp, "zram.sh")],
+                           env={"PATH": fakebin + ":/usr/bin:/bin"}, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)   # always: a failure must not fail the unit or the boot
+        out = []
+        if os.path.exists(calls):
+            with open(calls) as f:
+                out = f.read().splitlines()
+        return out, sysdir
+
+    def test_zram_script_makes_swap_as_big_as_the_memory(self):
+        calls, sysdir = self.zram_run({"modprobe": 0, "mkswap": 0, "swapon": 0, "sysctl": 0})
+        self.assertEqual(calls[0], "modprobe zram")
+        self.assertEqual(calls[1], "mkswap -L perch-zram ZRAM0")
+        self.assertEqual(calls[2], "swapon -p 100 ZRAM0")
+        with open(os.path.join(sysdir, "block", "zram0", "disksize")) as f:
+            self.assertEqual(f.read().strip(), "3800000K")
+
+    def test_zram_script_fails_harmlessly_without_the_module(self):
+        calls, sysdir = self.zram_run({"modprobe": 1, "mkswap": 0, "swapon": 0})
+        self.assertEqual(calls, ["modprobe zram"])   # nothing else was tried
+        with open(os.path.join(sysdir, "block", "zram0", "disksize")) as f:
+            self.assertEqual(f.read(), "")
+
+    def test_zram_script_fails_harmlessly_when_mkswap_fails(self):
+        calls, _ = self.zram_run({"modprobe": 0, "mkswap": 1, "swapon": 0})
+        self.assertNotIn("swapon -p 100 ZRAM0", calls)
 
 
 if __name__ == "__main__":

@@ -259,7 +259,10 @@ or remove an installer partition: what the internal disk got at install time sta
   starts its kernel and initramfs; no boot loader is installed). Pressing Enter at the question starts the
   installer as before, and the letter **p** (see above) skips the question. Perch also starts any Ubuntu with
   `nopersistent`: otherwise Ubuntu's startup turns all the free space of the disk into a partition named
-  "writable". The installed system's initramfs is built with the MediaTek PMIC regulator drivers. This was
+  "writable". Perch also gives Ubuntu's live session compressed swap in memory (zram, as big as the memory):
+  on a 4 GB Chromebook the installer, its desktop and the updates it downloads do not fit otherwise. The
+  installed system's initramfs is built with the MediaTek PMIC regulator drivers, from the moment the system is
+  copied to the disk (so an install that stops during the updates still starts). This was
   tested end to end in QEMU (install without UEFI to a virtual disk, then started from Perch to the login
   screen); it has not been tested on a Chromebook.
 

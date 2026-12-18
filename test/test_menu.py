@@ -451,11 +451,15 @@ class MenuTest(unittest.TestCase):
     def test_casper_fragment_appends_to_the_modules_file(self):
         with open(os.path.join(ROOT, "initramfs", "casper", "zz-perch-modules")) as f:
             fragment = f.read()
-        self.assertNotIn("exit", fragment)
-        self.assertNotIn("set -e", fragment)
+        # the zram script in the here-document may exit; the fragment itself is sourced by /init and must not
+        sourced = fragment[:fragment.index("<<'ZEOF'")] + fragment[fragment.index("\nZEOF\n") + 6:]
+        self.assertNotIn("exit", sourced)
+        self.assertNotIn("set -e", sourced)
         path = os.path.join(self.tmp, "modules")
         self.write(path, "e1000\nusb_storage\n")
-        self.write(os.path.join(self.tmp, "fragment.sh"), fragment.replace("/conf/modules", path))
+        # its background part writes under /run: a temporary directory instead (it waits for /run/initramfs, absent)
+        self.write(os.path.join(self.tmp, "fragment.sh"), fragment.replace("/conf/modules", path)
+                   .replace("/run/", os.path.join(self.tmp, "fake-run", "")))
         body = '. "%s/fragment.sh"; echo "status $?"; cat "%s"\n' % (self.tmp, path)
         self.assertEqual(self.ash(body).splitlines(), [
             "status 0", "e1000", "usb_storage", "mt6358-regulator", "mt6359-regulator", "usb_storage", "uas"])

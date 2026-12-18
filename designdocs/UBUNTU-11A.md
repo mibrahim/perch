@@ -112,3 +112,21 @@ What was found (QEMU, with Perch's real internal-disk layout, Ubuntu 26.04.1 des
   regulators and usb_storage/uas (the initramfs then has them and `rd.driver.pre=` lines for them), and the
   names are also appended to `/etc/initramfs-tools/modules`. flash-kernel is purged, as it fails on machines it
   does not know.
+
+## Memory on a 4 GB Chromebook (2026-12-18)
+
+On the 11a (build 9c1add2b), with Wi-Fi connected, GNOME said "Device memory is nearly full" and the installer
+crashed during the last apt upgrade. With no network the installer does not run the updates at all (subiquity runs
+unattended-upgrades only when it has a network), which is why the first tests never saw it.
+
+* **Compressed swap in the live system.** The casper fragment (`initramfs/casper/zz-perch-modules`) writes a systemd
+  unit into /run/systemd/system that loads zram and makes swap as big as the memory (zstd, priority 100,
+  swappiness 100). It fails harmlessly (`ExecStart=-`, the script always exits 0) when the module is missing. It is
+  in the overlay Perch adds to every casper initramfs, so it also works for a plain Ubuntu ISO written to a USB stick.
+* **The drivers before the first initramfs.** The installed system builds its initramfs (dracut) when curtin copies
+  the packages, long before the updates, and again for every new kernel (online installs switch to
+  linux-generic-hwe, a newer kernel, before the updates run). The autoinstall file's `early-commands` start a watcher
+  (`/run/perch/target-watch.sh`) that writes `/etc/dracut.conf.d/90-perch.conf` into /target as soon as the system is
+  there; the late commands run the same script again, then `update-initramfs`, as a backup (running it twice changes
+  nothing). There is no supported curtin hook between the copy and the first initramfs.
+* **Measured** (QEMU, 3800 MB, TCG, with and without outside network): see the commit message of this change.

@@ -22,6 +22,8 @@
 : "${UB_MIN_GAP:=25165824}"        # the smallest gap offered: 12 GiB, in sectors
 UB_ARG=/run/perch/autoinstall.yaml  # where the casper fragment puts the file in the installer
 UB_SLOTS=128                        # GPT entries: no partition beyond this number
+UB_RUN=/run/perch                   # where the casper fragment puts the files below in the installer
+UB_DRIVERS="mt6358-regulator mt6359-regulator usb_storage uas"  # the new system's initramfs must have these
 
 ub_partitions() { # DISK: "NUMBER START SIZE TYPE" of each partition of DISK, by start; fails unless sysfs and the GPT agree
 	_up_d=$1
@@ -129,13 +131,33 @@ EOF
 	cat <<'EOF'
     - {type: format, id: perch-rootfs, volume: perch-root, fstype: ext4, label: ubuntu}
     - {type: mount, id: perch-mount, device: perch-rootfs, path: /}
-late-commands:
+early-commands:
 EOF
+	# the new system must have the drivers before its first initramfs is made (curtin's curthooks, which come before
+	# the updates): the watcher writes them into /target as soon as the system is copied there
+	ub_late "setsid -f sh $UB_RUN/target-watch.sh >/dev/null 2>&1 </dev/null"
+	echo "late-commands:"
 	# each runs in the live system, as a shell command; /target is the new system. The YAML quotes are doubled.
+	# The same drivers again, for the case that the watcher did not run (running them twice changes nothing)
 	ub_late 'curtin in-target -- apt-get purge -y flash-kernel'
-	ub_late "mkdir -p /target/etc/dracut.conf.d && printf '%s\\n' 'hostonly=\"no\"' 'force_drivers+=\" mt6358-regulator mt6359-regulator usb_storage uas \"' > /target/etc/dracut.conf.d/90-perch.conf"
-	ub_late "mkdir -p /target/etc/initramfs-tools && printf '%s\\n' mt6358-regulator mt6359-regulator usb_storage uas >> /target/etc/initramfs-tools/modules"
+	ub_late "sh $UB_RUN/target-watch.sh now"
 	ub_late 'curtin in-target -- update-initramfs -u -k all'
+}
+
+ub_watcher() { # the script early-commands starts: puts the drivers into /target/etc; "now" skips the wait
+	cat <<EOF
+#!/bin/sh
+# Perch: in the live system, writes the drivers the Chromebook needs into the new system's configuration for dracut
+# (Ubuntu 26.04's initramfs generator) and initramfs-tools, as soon as curtin has copied the system to /target:
+# its first initramfs is made right after that, before the updates that may run out of memory.
+n=0
+[ "\$1" = now ] || while [ ! -e /target/etc/os-release ] && [ "\$n" -lt 72000 ]; do sleep 0.25; n=\$((n + 1)); done
+[ -e /target/etc/os-release ] || exit 0
+mkdir -p /target/etc/dracut.conf.d /target/etc/initramfs-tools
+printf '%s\\n' 'hostonly="no"' 'force_drivers+=" $UB_DRIVERS "' > /target/etc/dracut.conf.d/90-perch.conf
+for m in $UB_DRIVERS; do grep -qx "\$m" /target/etc/initramfs-tools/modules 2>/dev/null || echo "\$m" >> /target/etc/initramfs-tools/modules; done
+exit 0
+EOF
 }
 
 ub_late() { # COMMAND: one late-commands entry, a YAML single-quoted string
@@ -167,6 +189,7 @@ ub_prepare() { # the autoinstall file, packed and appended to INITRD, then ARGS:
 	rm -rf "$_up_dir"
 	mkdir -p "$_up_dir/perch-ubuntu" || return 1
 	ub_autoinstall "$UB_DISK" "$UB_START" "$UB_SIZE" $UB_PARTS > "$_up_dir/perch-ubuntu/autoinstall.yaml" || return 1
+	ub_watcher > "$_up_dir/perch-ubuntu/target-watch.sh" || return 1
 	# gzipped: the kernel unpacks the archives appended to the initramfs one after another
 	( set -o pipefail; cd "$_up_dir" && find perch-ubuntu | cpio -o -H newc 2>>"$LOG" | gzip > ub-autoinstall.gz ) ||
 		return 1
