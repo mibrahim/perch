@@ -39,7 +39,7 @@ def my_cmd(sock, boot, stick=None, internal=None, smp=4, accel=None):
         cmd = [("user,id=net0,restrict=on" if c == "user,id=net0" else c) for c in cmd]
     # guest memory statistics for the host (free, available, swap in and out), and a port the guest can log to
     cmd += ["-device", "virtio-balloon-pci,id=balloon0,guest-stats-polling-interval=5",
-            "-device", "virtio-serial-pci", "-chardev", "file,id=guestlog,path=" + os.path.join(WORK, "guest.log"),
+            "-device", "virtio-serial-pci", "-chardev", "file,id=guestlog,append=on,path=" + os.path.join(WORK, "guest.log"),
             "-device", "virtserialport,chardev=guestlog,name=perch.log"]
     if RAW_ISO:
         cmd += ["-drive", "if=none,format=raw,readonly=on,id=rawiso,file=" + RAW_ISO,

@@ -129,4 +129,16 @@ unattended-upgrades only when it has a network), which is why the first tests ne
   (`/run/perch/target-watch.sh`) that writes `/etc/dracut.conf.d/90-perch.conf` into /target as soon as the system is
   there; the late commands run the same script again, then `update-initramfs`, as a backup (running it twice changes
   nothing). There is no supported curtin hook between the copy and the first initramfs.
-* **Measured** (QEMU, 3800 MB, TCG, with and without outside network): see the commit message of this change.
+* **Measured** (QEMU `-m 3800M`, MemTotal 3605 MB in the guest, TCG; the guest reports through a virtio-balloon
+  and a virtio-serial port, see `perch/ubuntu_e2e.py`). QEMU is not the 11a: no GPU memory, other drivers, and
+  emulation makes everything take hours, so these show the trend, not the Chromebook's numbers.
+
+  | run | zram | network | result | lowest MemFree / MemAvailable | peak swap used | OOM |
+  |---|---|---|---|---|---|---|
+  | control | no | yes | the installer was stopped by the OOM killer before the updates began; GNOME showed "Application Stopped: Device memory is nearly full" (the 11a's message) | 48 MB / 265 MB | none | 3 kernel lines, 1 kill |
+  | offline | yes | no | installed in 137 minutes (emulated); Perch lists it and it starts to the login screen | 59 MB / 657 MB | 1030 MB of 3605 | 0 |
+  | online, stopped in the updates | yes | yes | stopped (QEMU quit) about 90 s after unattended-upgrades started; the new kernel's initrd (the installer switches to linux-generic-hwe before the updates) and the old one both have the drivers; starts from Perch to the login screen | 58 MB / 702 MB | 1456 MB | 0 |
+  | online, to the end | yes | yes | the updates started (installer log: "Starting unattended upgrades script", unattended-upgrades log on the disk) and were still running CPU-bound after 3 more emulated hours when this was written, with no OOM | 60 MB / 700 MB | 1588 MB | 0 |
+
+  The offline run needs about 1 GB of swap even though it runs no updates: a 4 GB machine without zram is
+  tight there too. The victim of the control's kill was not identified (the guest was too slow to ask).
