@@ -162,3 +162,25 @@ install; see PLAN.md). Ubuntu uses it like this:
   `PARTUUID=<uuid> none swap sw,pri=10,nofail 0 0 # PERCH-SWAP` once; the late commands run it again without
   waiting. `nofail`: the system starts when the partition is gone.
 
+**Measured** (QEMU, `-m 3800M`, offline, 2026-12-19, images build f00f257b; the Ubuntu ISO on the USB stick, Perch on
+the internal disk):
+
+* Install: 89 minutes (emulated). The live session had SwapTotal 4.74 GB from the first sample (zram 3.69 GB plus
+  PERCH-SWAP 1 GiB: `/dev/vda4` and `/dev/zram0` in /proc/swaps), and the 10-second samples never showed PERCH-SWAP
+  switched off during the partitioning or later, so curtin's swapoff did not leave it off here (the watcher's second
+  `swap.sh` run is harmless and stays). Lowest MemAvailable 577 MB, peak swap in use 827 MB, no OOM. After the install
+  PERCH-SWAP's bytes were still identical (zram, at priority 100, took everything).
+* Installed system after a start from Perch's menu (login, desktop): `/etc/fstab` has the root, Ubuntu's `/swap.img`
+  and `PARTUUID=<the partition's> none swap sw,pri=10,nofail 0 0 # PERCH-SWAP`; `swapon --show` lists
+  `/swap.img` (3.5 GB, priority -1) and `/dev/vda4` (1024 MB, priority 10). The initrd has the drivers as before.
+  Perch's partitions 1 to 4 and the boot0/boot1 stand-ins were identical after the install; after the start from
+  Perch the swap partition's bytes had changed (the installed system had swapped to it) with its header intact.
+* Reinstall over an older Perch's disk (an installer copy in partition 4): see perch/ubuntu_e2e.py `oldlayout`;
+  14 checks passed, including that nothing of the old installer is left in the swap partition and that
+  `blkid -p` sees exactly `swap` there.
+* Debian's installer (13.8.0, `partman-basicfilesystems`) does **not** pick up an existing swap partition:
+  `lib/partman/init.d/80autouse_swap` begins with "disable automatic use of existing swap" and exits. It also formats
+  and lists in fstab only partitions whose method is swap, which only a user choice or a recipe sets, so Debian
+  neither uses nor formats PERCH-SWAP unless asked (found by reading the udebs on the netinst ISO; the installer
+  was not run for this).
+
