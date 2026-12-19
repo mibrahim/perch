@@ -8,6 +8,7 @@ for m in mt6358-regulator mt6359-regulator usb_storage uas; do echo $m >> /conf/
 # - the autoinstall file for Ubuntu's installer, and the script it starts (initramfs/ubuntu.sh, /perch-ubuntu);
 #   flash-kernel, which curtin runs in the new system, fails on machines it does not know (Chromebooks): it is
 #   told it is on a machine it has nothing to do for.
+# - the internal disk's PERCH-SWAP partition, as swap with a lower priority than zram, when there is one (swap.sh).
 # - compressed swap in memory (zram): the installer, the desktop and the updates together need more than the
 #   4 GB of a small Chromebook, and the eMMC is too slow and too precious to swap to. Fails harmlessly (no zram
 #   module: no swap, as before).
@@ -34,8 +35,45 @@ sysctl -qw vm.swappiness=100 vm.page-cluster=0 >/dev/null 2>&1
 echo "perch: zram swap ${kb} kB" > /dev/kmsg 2>/dev/null
 exit 0
 ZEOF
+	cat > /run/perch/swap.sh <<'SEOF'
+#!/bin/sh
+# Perch: swap on the PERCH-SWAP partition of the internal disk, at a lower priority than zram. Only a partition that
+# is called PERCH-SWAP, has the Linux swap type and a swap signature already, and is on a fixed internal eMMC, SATA
+# or NVMe disk; never mkswap, never any other swap partition. "wait": try for a minute (the disk may appear late).
+tries=1
+[ "$1" = wait ] && tries=120
+T=0657fd6d-a4ab-43c4-84e5-0933c84b4f4f
+while :; do
+	for s in /sys/class/block/*; do
+		[ -f "$s/partition" ] || continue
+		n=${s##*/}
+		[ "$(sed -n 's/^PARTNAME=//p' "$s/uevent" 2>/dev/null)" = PERCH-SWAP ] || continue
+		disk=$(readlink -f "$s/..")
+		[ "$(cat "$disk/removable" 2>/dev/null)" = 0 ] || continue
+		case $(readlink -f "$disk") in */usb*) continue;; esac
+		case ${disk##*/} in
+			mmcblk*) [ "$(cat "$disk/device/type" 2>/dev/null)" = MMC ] || continue;;
+			sd*|nvme*|vd*) ;;
+			*) continue;;
+		esac
+		dev=/dev/$n
+		[ -b "$dev" ] || continue
+		[ "$(blkid -p -s PART_ENTRY_TYPE -o value "$dev" 2>/dev/null | tr A-F a-f)" = "$T" ] || continue
+		[ "$(blkid -p -s TYPE -o value "$dev" 2>/dev/null)" = swap ] || continue
+		grep -q "^$dev " /proc/swaps && exit 0
+		swapon -p 10 "$dev" && echo "perch: swap on $dev (PERCH-SWAP)" > /dev/kmsg 2>/dev/null
+		exit 0
+	done
+	tries=$((tries - 1))
+	[ "$tries" -gt 0 ] || exit 0
+	sleep 0.5
+done
+SEOF
 	printf '%s\n' '[Unit]' 'Description=Perch: compressed swap in memory' 'DefaultDependencies=no' \
 		'After=systemd-modules-load.service' 'Before=sysinit.target' '' \
 		'[Service]' 'Type=oneshot' 'RemainAfterExit=yes' 'ExecStart=-/bin/sh /run/perch/zram.sh' > /run/systemd/system/perch-zram.service
 	ln -sf ../perch-zram.service /run/systemd/system/sysinit.target.wants/perch-zram.service
+	printf '%s\n' '[Unit]' 'Description=Perch: swap on the internal disk' 'After=perch-zram.service' '' \
+		'[Service]' 'Type=simple' 'ExecStart=-/bin/sh /run/perch/swap.sh wait' > /run/systemd/system/perch-swap.service
+	ln -sf ../perch-swap.service /run/systemd/system/sysinit.target.wants/perch-swap.service
 ) &

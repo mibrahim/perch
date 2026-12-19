@@ -9,8 +9,9 @@
 #   repair_perch      from this USB stick: kernel types and boot flags of a Perch that cannot be started
 #   perch_installed   sets PI_DISK PI_VERSION PI_SLOT PI_NUM_A PI_NUM_B PI_NUM_P PI_BROKEN; returns 0 when an
 #                     internal disk holds a valid Perch (only reads, never writes)
-#   install_perch     the ERASE flow, for "Install Perch" and "Reinstall Perch": asks which ISO goes along, then
-#                     erases and installs; returns 0 when installed
+#   install_perch     the ERASE flow, for "Install Perch" and "Erase and reinstall Perch": erases the disk and writes
+#                     Perch and a 1 GiB swap partition (no installer is copied: installers stay on the stick);
+#                     returns 0 when installed
 #   update_perch      try-once update from this USB stick; erases nothing; returns 0 when set
 #   install_targets   prints the internal disks Perch can be installed on, one per line
 # Uses init's out, outn, log, read_choice (sets CHOICE), save_log, state_unmount, LATE_SAVE, RUN, OWN_DISK,
@@ -29,6 +30,9 @@
 SI_ALIGN=2048                      # 1 MiB in 512-byte sectors
 SI_SPARE=2097152                   # 1 GiB spare on top of the layout
 SI_NUM_PERCH=3                     # PERCH partition number on an internal disk
+SI_NUM_SWAP=4                      # PERCH-SWAP: a plain 1 GiB swap partition, written by the install
+: "${SI_SWAP_SIZE:=2097152}"       # 1 GiB in sectors
+SI_TYPE_SWAP=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F
 SI_TYPE_KERNEL=FE3A2A5D-4F32-41A7-B725-ACCC3285A309
 SI_TYPE_DATA=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 SI_TYPE_ROOTFS=3CB8E202-3B7E-47DD-8A3C-7FF2A13CFCEC
@@ -135,13 +139,6 @@ si_numbers() { # DISK: numbers of the partitions in use
 	$SI_CGPT show -q "$(si_node "$1")" 2>/dev/null | awk '$3 ~ /^[0-9]+$/ { print $3 }'
 }
 
-si_isos() { # DISK: "NUMBER NAME" of each ISO partition (DEBIAN-ISO, PERCH-ISO, PERCH-ISO-2, ...), in order
-	for _si_k in $(si_numbers "$1"); do
-		_si_l=$(si_field "$(si_node "$1")" "$_si_k" -l)
-		case $_si_l in DEBIAN-ISO|PERCH-ISO|PERCH-ISO-[0-9]*) echo "$_si_k $_si_l";; esac
-	done
-}
-
 si_disk_line() { # DISK: "/dev/sdb: eMMC disk, model X, 29696 MiB"
 	_dl_m=$(cat "$SI_SYS/$1/device/model" "$SI_SYS/$1/device/name" 2>/dev/null | head -n 1 | tr -s ' ')
 	_dl_s=$(cat "$SI_SYS/$1/size" 2>/dev/null)
@@ -208,9 +205,7 @@ si_reason() { # DISK: why Perch must not be written to DISK; prints nothing when
 	fi
 }
 
-si_plan() { # [N]: sets SI_PLAN_OK, SI_PLAN_ERR and the source partitions and target layout (sectors)
-	# N: the stick's ISO partition to copy to the internal disk; none or empty means Perch alone
-	_sp_want=$1
+si_plan() { # sets SI_PLAN_OK, SI_PLAN_ERR and the source partitions and target layout (sectors)
 	SI_PLAN_OK=0
 	SI_PLAN_ERR=""
 	if [ -z "$OWN_DISK" ] || [ -z "$OWN_KPART" ]; then
@@ -229,22 +224,9 @@ si_plan() { # [N]: sets SI_PLAN_OK, SI_PLAN_ERR and the source partitions and ta
 	SI_K_SIZE=$(si_field "$_sp_n" "$SI_SRC_K" -s)
 	SI_SRC_P_START=$(si_field "$_sp_n" "$SI_SRC_P" -b)
 	SI_P_SIZE=$(si_field "$_sp_n" "$SI_SRC_P" -s)
-	SI_I_NAME=""; SI_SRC_I=""; SI_SRC_I_START=""; SI_I_SIZE=""
 	for _sp_v in "$SI_K_SIZE" "$SI_P_SIZE" "$SI_SRC_K_START" "$SI_SRC_P_START"; do
 		case $_sp_v in ''|*[!0-9]*|0) SI_PLAN_ERR="a partition of $OWN_DISK has no size"; return 1;; esac
 	done
-	if [ -n "$_sp_want" ]; then
-		SI_I_NAME=$(si_isos "$OWN_DISK" | awk -v n="$_sp_want" '$1 == n { print $2 }')
-		[ -n "$SI_I_NAME" ] || { SI_PLAN_ERR="partition $_sp_want of $OWN_DISK is not an ISO partition"; return 1; }
-		SI_SRC_I=$_sp_want
-		SI_SRC_I_START=$(si_field "$_sp_n" "$SI_SRC_I" -b)
-		SI_I_SIZE=$(si_field "$_sp_n" "$SI_SRC_I" -s)
-		for _sp_v in "$SI_SRC_I_START" "$SI_I_SIZE"; do
-			case $_sp_v in ''|*[!0-9]*|0)
-				SI_PLAN_ERR="$SI_I_NAME (partition $SI_SRC_I) of $OWN_DISK has no size"; return 1;;
-			esac
-		done
-	fi
 	# on the internal disk the partitions have at least the usual sizes, also when this stick's are smaller
 	# (the lite image): a later update must find a kernel slot large enough for any Perch
 	SI_KT_SIZE=$SI_K_SIZE; [ "$SI_KT_SIZE" -ge "$SI_K_MIN" ] || SI_KT_SIZE=$SI_K_MIN
@@ -253,11 +235,8 @@ si_plan() { # [N]: sets SI_PLAN_OK, SI_PLAN_ERR and the source partitions and ta
 	SI_B_START=$(si_up $((SI_A_START + SI_KT_SIZE)))
 	SI_P_START=$(si_up $((SI_B_START + SI_KT_SIZE)))
 	_sp_end=$((SI_P_START + SI_PT_SIZE))
-	SI_I_START=""
-	if [ -n "$SI_I_SIZE" ]; then
-		SI_I_START=$(si_up "$_sp_end")
-		_sp_end=$((SI_I_START + SI_I_SIZE))
-	fi
+	SI_S_START=$(si_up "$_sp_end")
+	_sp_end=$((SI_S_START + SI_SWAP_SIZE))
 	SI_NEED=$(( $(si_up "$_sp_end") + SI_ALIGN ))
 	SI_PLAN_OK=1
 	return 0
@@ -454,8 +433,9 @@ si_show() { # DISK: what will be erased and what Perch will be
 	out "  1  PERCH-KERN-A  ChromeOS kernel  $(si_mib "$SI_KT_SIZE") MiB  copy of Perch's kernel"
 	out "  2  PERCH-KERN-B  ChromeOS kernel  $(si_mib "$SI_KT_SIZE") MiB  a second copy, the spare"
 	out "  3  PERCH  basic data  $(si_mib "$SI_PT_SIZE") MiB  copy of Perch's data"
-	if [ -n "$SI_I_SIZE" ]; then out "  4  $SI_I_NAME  basic data  $(si_mib "$SI_I_SIZE") MiB  copy of the ISO"; fi
+	out "  4  PERCH-SWAP  Linux swap  $(si_mib "$SI_SWAP_SIZE") MiB  plain swap space"
 	out "  the rest of the disk stays free"
+	out "No installer is copied to the disk: installers stay on the USB stick (or on another stick you plug in)."
 	out ""
 	out "Everything on $1 is ERASED, ChromeOS included. ChromeOS does not come back on this disk;"
 	out "it is only available again from a ChromeOS recovery USB stick made on another computer."
@@ -491,12 +471,17 @@ si_prepare_perch() { # DISK: on its PERCH partition: delete logs, bootcount, las
 	[ $_pp_ok = 1 ]
 }
 
-si_write() { # DISK [N]: erase DISK, write the layout (with the stick's ISO partition N, if any), copy, verify,
-	# prepare PERCH, then set the flags
+si_mkswap() { # NODE: a swap signature (label PERCH-SWAP) on the new partition; fails when it is not there afterwards
+	mkswap -L PERCH-SWAP "$1" >>"$LOG" 2>&1 || return 1
+	sync
+	[ "$(dd if="$1" bs=1 skip=4086 count=10 2>/dev/null)" = SWAPSPACE2 ]
+}
+
+si_write() { # DISK: erase DISK, write the layout (Perch and PERCH-SWAP), copy, verify, prepare PERCH, then set the flags
 	_w_d=$1
 	_w_n=$(si_node "$_w_d")
 	si_stop_saves
-	si_plan "$2" || { si_fail "$SI_PLAN_ERR." "Nothing was written to $_w_d."; return 1; }
+	si_plan || { si_fail "$SI_PLAN_ERR." "Nothing was written to $_w_d."; return 1; }
 	_w_why=$(si_reason "$_w_d")
 	[ -z "$_w_why" ] || { si_fail "$_w_d can no longer be used: $_w_why." "Nothing was written to $_w_d."; return 1; }
 	si_umount_all "$_w_d" || {
@@ -506,8 +491,7 @@ si_write() { # DISK [N]: erase DISK, write the layout (with the stick's ISO part
 	_w_size=$(cat "$SI_SYS/$_w_d/size")
 	_w_src=$(si_node "$OWN_DISK")
 	_w_bad="$_w_d is not bootable: no boot flag is set. Run Install Perch again to erase it and retry."
-	_w_np=3
-	if [ -n "$SI_I_SIZE" ]; then _w_np=4; fi
+	_w_np=4
 	out ""
 	out "Erasing the old partition table of $_w_d ..."
 	log "selfinstall: erasing $_w_d ($_w_size sectors), copying from $OWN_DISK"
@@ -517,30 +501,25 @@ si_write() { # DISK [N]: erase DISK, write the layout (with the stick's ISO part
 	si_add "$_w_n" 1 "$SI_TYPE_KERNEL" "$SI_A_START" "$SI_KT_SIZE" PERCH-KERN-A &&
 	si_add "$_w_n" 2 "$SI_TYPE_KERNEL" "$SI_B_START" "$SI_KT_SIZE" PERCH-KERN-B &&
 	si_add "$_w_n" 3 "$SI_TYPE_DATA" "$SI_P_START" "$SI_PT_SIZE" PERCH || { si_fail "cgpt could not add the partitions" "$_w_bad"; return 1; }
-	if [ $_w_np = 4 ]; then
-		si_add "$_w_n" 4 "$SI_TYPE_DATA" "$SI_I_START" "$SI_I_SIZE" "$SI_I_NAME" ||
-			{ si_fail "cgpt could not add $SI_I_NAME" "$_w_bad"; return 1; }
-	fi
+	si_add "$_w_n" "$SI_NUM_SWAP" "$SI_TYPE_SWAP" "$SI_S_START" "$SI_SWAP_SIZE" PERCH-SWAP ||
+		{ si_fail "cgpt could not add PERCH-SWAP" "$_w_bad"; return 1; }
 	sync
 	si_reread "$_w_d" || { si_fail "the kernel did not re-read the partition table of $_w_d" "$_w_bad"; return 1; }
 	si_wait_parts "$_w_d" "$_w_np" || { si_fail "the partitions of $_w_d did not appear" "$_w_bad"; return 1; }
 	si_expect "$_w_n" 1 "$SI_TYPE_KERNEL" "$SI_A_START" "$SI_KT_SIZE" PERCH-KERN-A &&
 	si_expect "$_w_n" 2 "$SI_TYPE_KERNEL" "$SI_B_START" "$SI_KT_SIZE" PERCH-KERN-B &&
 	si_expect "$_w_n" 3 "$SI_TYPE_DATA" "$SI_P_START" "$SI_PT_SIZE" PERCH || { si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }
-	if [ $_w_np = 4 ]; then
-		si_expect "$_w_n" 4 "$SI_TYPE_DATA" "$SI_I_START" "$SI_I_SIZE" "$SI_I_NAME" ||
-			{ si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }
-	fi
+	si_expect "$_w_n" "$SI_NUM_SWAP" "$SI_TYPE_SWAP" "$SI_S_START" "$SI_SWAP_SIZE" PERCH-SWAP ||
+		{ si_fail "the new partition table is not what was written" "$_w_bad"; return 1; }
 	out "Copying Perch to $_w_d ..."
 	si_copy "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_A_START" "$SI_K_SIZE" PERCH-KERN-A &&
 	si_copy "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_B_START" "$SI_K_SIZE" PERCH-KERN-B ||
 		{ si_fail "copying the kernel failed" "$_w_bad"; return 1; }
 	si_copy "$_w_src" "$SI_SRC_P_START" "$_w_n" "$SI_P_START" "$SI_P_SIZE" PERCH ||
 		{ si_fail "copying PERCH failed" "$_w_bad"; return 1; }
-	if [ $_w_np = 4 ]; then
-		si_copy "$_w_src" "$SI_SRC_I_START" "$_w_n" "$SI_I_START" "$SI_I_SIZE" "$SI_I_NAME" ||
-			{ si_fail "copying $SI_I_NAME failed" "$_w_bad"; return 1; }
-	fi
+	out "Making the swap space ..."
+	si_mkswap "$(si_node "$_w_d" "$SI_NUM_SWAP")" ||
+		{ si_fail "the swap space of $_w_d could not be made" "$_w_bad"; return 1; }
 	sync
 	si_drop_caches
 	out "Checking the copies against the source ..."
@@ -548,10 +527,6 @@ si_write() { # DISK [N]: erase DISK, write the layout (with the stick's ISO part
 	si_same "$_w_src" "$SI_SRC_K_START" "$_w_n" "$SI_B_START" "$SI_K_SIZE" PERCH-KERN-B &&
 	si_same "$_w_src" "$SI_SRC_P_START" "$_w_n" "$SI_P_START" "$SI_P_SIZE" PERCH || {
 		si_fail "a copy does not match its source (sha256)" "$_w_bad"; return 1; }
-	if [ $_w_np = 4 ]; then
-		si_same "$_w_src" "$SI_SRC_I_START" "$_w_n" "$SI_I_START" "$SI_I_SIZE" "$SI_I_NAME" ||
-			{ si_fail "a copy does not match its source (sha256)" "$_w_bad"; return 1; }
-	fi
 	si_prepare_perch "$_w_d" || { si_fail "could not prepare the PERCH partition of $_w_d" "$_w_bad"; return 1; }
 	out "Setting the boot flags ..."
 	# Both slots hold the kernel that is running now, started by this firmware from the stick, so both are set
@@ -573,66 +548,7 @@ si_write() { # DISK [N]: erase DISK, write the layout (with the stick's ISO part
 		"Check with cgpt show. Run Install Perch again to erase $_w_d and retry if it does not boot Perch."
 }
 
-si_iso_name() { # NUMBER NAME: what the stick's ISO partition is called in the question: what the ISO calls
-	# itself (iso_label in menu.sh: its .disk/info, else its volume label)
-	_sn_l=""
-	have_fn iso_label && _sn_l=$(iso_label "$MNT/$(si_partname "$OWN_DISK" "$1")")
-	case $_sn_l in
-	''|ISO) if [ "$2" = DEBIAN-ISO ]; then echo "Debian installer"; else echo "installer on partition $1 ($2)"; fi;;
-	*) echo "$_sn_l installer";;
-	esac
-}
-
-si_ask_what() { # DISK: when the stick has ISO partitions, asks what Perch is installed with on DISK; sets SI_WANT
-	# (the stick's ISO partition number, empty for Perch only). Returns 1 when the answer is not a listed number.
-	SI_WANT=""
-	_aw_isos=$(si_isos "$OWN_DISK")
-	[ -n "$_aw_isos" ] || return 0
-	_aw_size=$(cat "$SI_SYS/$1/size" 2>/dev/null)
-	_aw_n=0; _aw_def=""; _aw_opts=""
-	out ""
-	out "Choose what to install on $(si_node "$1"):"
-	set -- $_aw_isos
-	while [ $# -gt 1 ]; do
-		_aw_k=$1; _aw_l=$2; shift 2
-		si_plan "$_aw_k" || continue # an ISO without a size cannot be copied: not offered
-		[ "$_aw_size" -ge $((SI_NEED + SI_SPARE)) ] || continue
-		_aw_n=$((_aw_n + 1)); _aw_mark=""
-		if [ "$_aw_l" = DEBIAN-ISO ]; then _aw_def=$_aw_n; _aw_mark=" (default)"; fi
-		out "  $_aw_n) Perch with the $(si_iso_name "$_aw_k" "$_aw_l")$_aw_mark"
-		_aw_opts="$_aw_opts $_aw_n:$_aw_k"
-	done
-	_aw_p=$((_aw_n + 1)); _aw_mark=""
-	if [ -z "$_aw_def" ]; then _aw_def=$_aw_p; _aw_mark=" (default)"; fi
-	out "  $_aw_p) Perch only$_aw_mark"
-	_aw_opts="$_aw_opts $_aw_p:0"
-	# the ISOs that do not fit: listed without a number
-	set -- $_aw_isos
-	_aw_big=""
-	while [ $# -gt 1 ]; do
-		_aw_k=$1; _aw_l=$2; shift 2
-		si_plan "$_aw_k" || continue
-		_aw_need=$((SI_NEED + SI_SPARE))
-		[ "$_aw_size" -lt "$_aw_need" ] || continue
-		[ -n "$_aw_big" ] || out "Too large for this disk:"
-		_aw_big=1
-		out "  Perch with the $(si_iso_name "$_aw_k" "$_aw_l"): needs $(si_mib "$_aw_need") MiB," \
-			"the disk has $(si_mib "$_aw_size") MiB"
-	done
-	outn "Choose by number [$_aw_def]: "
-	read_choice ""
-	[ -n "$CHOICE" ] || CHOICE=$_aw_def
-	case $CHOICE in ''|*[!0-9]*) out "Nothing changed."; return 1;; esac
-	_aw_pick=""
-	for _aw_o in $_aw_opts; do
-		case $_aw_o in "$CHOICE":*) _aw_pick=${_aw_o#*:};; esac
-	done
-	[ -n "$_aw_pick" ] || { out "Nothing changed."; return 1; }
-	[ "$_aw_pick" = 0 ] || SI_WANT=$_aw_pick
-	return 0
-}
-
-install_perch() { # the ERASE flow for "Install Perch" and "Reinstall Perch"; returns 0 when installed
+install_perch() { # the ERASE flow for "Install Perch" and "Erase and reinstall Perch"; returns 0 when installed
 	si_stop_saves
 	if ! si_plan; then out "Perch cannot be installed from here: $SI_PLAN_ERR."; return 1; fi
 	_ip_list=$(install_targets)
@@ -664,8 +580,6 @@ install_perch() { # the ERASE flow for "Install Perch" and "Reinstall Perch"; re
 	else
 		_ip_disk=$_ip_list
 	fi
-	si_ask_what "$_ip_disk" || return 1
-	si_plan "$SI_WANT" || { out "Perch cannot be installed from here: $SI_PLAN_ERR."; return 1; }
 	si_show "$_ip_disk"
 	outn "Type ERASE to continue: "
 	read_choice ""
@@ -673,7 +587,7 @@ install_perch() { # the ERASE flow for "Install Perch" and "Reinstall Perch"; re
 	outn "Type yes to erase $_ip_disk and install Perch: "
 	read_choice ""
 	[ "$CHOICE" = yes ] || { out "Nothing changed."; return 1; }
-	si_write "$_ip_disk" "$SI_WANT"
+	si_write "$_ip_disk"
 }
 
 # ------------------------------------------------------------------ repair

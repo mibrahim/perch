@@ -258,10 +258,23 @@ class MenuTest(unittest.TestCase):
         body = ('install_offer() { echo update 1.2.0 1.3.0 sda; }\noffer_set\nmenu\necho @@\n'
                 'install_offer() { echo reinstall; }\noffer_set\nVIEW=7\nmenu\necho @@\n')
         main, more = self.views(self.ash(body, scan=True))
-        self.assertEqual(main[1:5], ["Perch", "",
-                                     "  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", ""])
-        self.assertIn("  n) Reinstall Perch (erases the internal disk)", more)
+        # with Perch installed and updatable, the stick offers the update and the erase flow, both
+        self.assertEqual(main[1:6], ["Perch", "",
+                                     "  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)",
+                                     "  e) Erase and reinstall Perch (erases the internal disk)", ""])
+        self.assertIn("  n) Erase and reinstall Perch (erases the internal disk)", more)
         self.assertNotIn("  n) Update Perch on this Chromebook (1.2.0 -> 1.3.0)", more)
+
+    def test_the_erase_key_is_offered_next_to_update_and_repair_only(self):
+        offers = ("update 1.2.0 1.3.0 sda", "repair sda", "install", "reinstall", "")
+        body = "".join('install_offer() { echo %s; }\noffer_set\nVIEW=7\nmenu\necho @@\nmenu_model\necho @@\n' % o
+                       for o in offers)
+        views = self.views(self.ash(body, scan=True))
+        for i, offer in enumerate(offers):
+            more, model = views[2 * i], views[2 * i + 1]
+            has_text = "  e) Erase and reinstall Perch (erases the internal disk)" in more
+            has_item = any(x.startswith("I\t0\te\tErase and reinstall Perch\t") for x in model)
+            self.assertEqual((has_text, has_item), (offer.split()[:1] in (["update"], ["repair"]),) * 2, offer)
 
     def test_an_update_to_another_build_of_the_same_version_says_so(self):
         body = 'install_offer() { echo update 0.2.0 0.2.0 sda; }\noffer_set\nmenu\necho @@\n'
@@ -452,7 +465,7 @@ class MenuTest(unittest.TestCase):
         with open(os.path.join(ROOT, "initramfs", "casper", "zz-perch-modules")) as f:
             fragment = f.read()
         # the zram script in the here-document may exit; the fragment itself is sourced by /init and must not
-        sourced = fragment[:fragment.index("<<'ZEOF'")] + fragment[fragment.index("\nZEOF\n") + 6:]
+        sourced = re.sub(r"<<'(\w+)'.*?\n\1\n", "", fragment, flags=re.S)
         self.assertNotIn("exit", sourced)
         self.assertNotIn("set -e", sourced)
         path = os.path.join(self.tmp, "modules")

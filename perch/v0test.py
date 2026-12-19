@@ -46,7 +46,9 @@ from .debs import log
 WORK_DEFAULT = os.path.join(REPO, "build", "test", "v0")
 IMAGE_DEFAULT = os.path.join(REPO, "out", image.image_name("perch", "img"))
 INTERNAL_BYTES = 32 << 30
-INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "DEBIAN-ISO", "PERCH-ISO")
+INTERNAL_PARTS = ("PERCH-KERN-A", "PERCH-KERN-B", "PERCH", "PERCH-SWAP", "DEBIAN-ISO", "PERCH-ISO")  # the last two: older installs
+SWAP_GUID = "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F"
+SWAP_SECTORS = 2097152  # PERCH-SWAP: 1 GiB
 KERN_MIN_SECTORS, PERCH_MIN_SECTORS = 64 * 2048, 128 * 2048  # the least an install makes them
 LINUX_FS_GUID = qemutest.LINUX_FS_GUID
 CONSOLE = "ttyAMA0"
@@ -165,31 +167,28 @@ def installer_extras(port):
             "preseed/url=http://%s:%d/preseed.cfg" % (GUEST_HOST, port))
 
 
-def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PERCH_MIN_SECTORS,
-                         iso="DEBIAN-ISO"):
-    """The internal disk after "Install Perch" against the layout of the v0 spec, section 1.
-    iso: the installer partition the internal disk must have, None for Perch alone; none is expected
-    when the stick has no partition of that name. Returns the list of problems (empty when it matches)."""
+def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PERCH_MIN_SECTORS):
+    """The internal disk after "Install Perch": the two kernel partitions, PERCH (copies of the stick's) and a
+    1 GiB swap partition; no installer is copied. Returns the list of problems (empty when it matches)."""
     problems = []
     ug = image.read_gpt(usb)
     src = {p["name"]: dict(p) for p in ug["parts"]}
     for name, least in (("PERCH-KERN", kern_min), ("PERCH", perch_min)):  # the lite stick's are smaller
         src[name]["size"] = max(src[name]["size"], least)
     want = [
-        ("PERCH-KERN-A", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (2, 0, 1)),
-        ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"], (1, 0, 1)),
-        ("PERCH", image.BASIC_DATA_GUID, src["PERCH"], None),
+        ("PERCH-KERN-A", image.CROS_KERNEL_GUID, src["PERCH-KERN"]["size"], (2, 0, 1)),
+        ("PERCH-KERN-B", image.CROS_KERNEL_GUID, src["PERCH-KERN"]["size"], (1, 0, 1)),
+        ("PERCH", image.BASIC_DATA_GUID, src["PERCH"]["size"], None),
+        ("PERCH-SWAP", SWAP_GUID, SWAP_SECTORS, None),
     ]
-    if iso is not None and iso in src:
-        want.append((iso, image.BASIC_DATA_GUID, src[iso], None))
     got = image.read_gpt(internal)["parts"]
     if [p["name"] for p in got] != [w[0] for w in want]:
         return ["partition names are %s, want %s" % ([p["name"] for p in got], [w[0] for w in want])]
-    for p, (name, typ, s, flags) in zip(got, want):
-        if p["type"] != typ:
+    for p, (name, typ, size, flags) in zip(got, want):
+        if p["type"].upper() != typ.upper():
             problems.append("%s: type %s, want %s" % (name, p["type"], typ))
-        if p["size"] != s["size"]:
-            problems.append("%s: %d sectors, want %d" % (name, p["size"], s["size"]))
+        if p["size"] != size:
+            problems.append("%s: %d sectors, want %d" % (name, p["size"], size))
         if flags is not None:
             fl = flags_of(p["attrs"])
             if fl != flags:
@@ -198,30 +197,21 @@ def check_install_layout(internal, usb, kern_min=KERN_MIN_SECTORS, perch_min=PER
     return problems
 
 
+def swap_signature(path):
+    """The swap header's magic and label of the PERCH-SWAP partition of a disk image: (b"SWAPSPACE2", b"PERCH-SWAP"),
+    or None when there is no such partition."""
+    for p in image.read_gpt(path)["parts"]:
+        if p["name"] == "PERCH-SWAP":
+            with open(path, "rb") as f:
+                f.seek(p["start"] * 512)
+                page = f.read(4096)
+            return page[4086:4096], page[1052:1062]
+    return None
+
+
 def iso_partitions(path):
     """The installer partitions of a disk image (DEBIAN-ISO, PERCH-ISO, PERCH-ISO-2, ...), in GPT order."""
     return [p["name"] for p in image.read_gpt(path)["parts"] if ISO_NAME.fullmatch(p["name"] or "")]
-
-
-def parse_install_question(text):
-    """What "Choose what to install" offers, from its text up to the "Choose by number" prompt: (default,
-    options, too_large). default is the ISO partition name that Enter installs (None: Perch only). options
-    are (number, title) pairs; too_large holds the titles under "Too large for this disk:", which have no
-    number. Raises ValueError when no choice is marked "(default)"."""
-    options = re.findall(r"^[ \t]*(\d+)\) (.*?)[ \t\r]*$", text, re.M)
-    defaults = [t for _n, t in options if t.endswith("(default)")]
-    if not defaults:
-        raise ValueError("the install question has no default choice: %r" % text[-200:])
-    default = None if "Perch only" in defaults[0] else "DEBIAN-ISO"
-    too_large, lines = [], text.splitlines()
-    for i, line in enumerate(lines):
-        if "Too large for this disk:" in line:
-            for rest in lines[i + 1:]:
-                if not rest.strip() or re.match(r"[ \t]*\d+\)", rest) or "Choose by number" in rest:
-                    break
-                too_large.append(rest.strip())
-            break
-    return default, options, too_large
 
 
 def built_in_rows(view):
@@ -397,7 +387,7 @@ def snapshot(path):
     for p in gpt["parts"]:
         if p["name"] in INTERNAL_PARTS:
             snap["parts"][p["name"]] = {k: p[k] for k in ("num", "type", "guid", "start", "size", "attrs")}
-            if p["name"] != "PERCH":
+            if p["name"] not in ("PERCH", "PERCH-SWAP"):  # PERCH: logs change; the swap is a hole
                 snap["sha"][p["name"]] = part_sha(path, p)
     return snap
 
@@ -820,8 +810,7 @@ def check_media(run, st, name, s, m):
 
 
 def stage_media(run):
-    """The bundled Debian installer finds its media, from the stick and, when stage install put the installer
-    on the internal disk, from there too without the stick. Stages handover and debian do not check this."""
+    """The bundled Debian installer finds its media on the stick. Stages handover and debian do not check this."""
     st = "media"
     run.forget(st)
     _require_file(run.usb, "the USB copy", "stage usb")
@@ -832,15 +821,6 @@ def stage_media(run):
         check_media(run, st, "stick", s, m)
     finally:
         s.close(kill=True)
-    if run.stage_passed("install") and run.state.get("install_iso") == "DEBIAN-ISO":
-        _require_file(run.internal, "the internal disk", "stage install")
-        s = Session(run, st, "internal", fakefw.boot(run.internal, run.firmware_dir(st + "-internal")),
-                    internal=run.internal, smp=8, accel="tcg,thread=multi")
-        try:
-            m = wait_menu(s)
-            check_media(run, st, "internal", s, m)
-        finally:
-            s.close(kill=True)
     run.state["stages"][st] = "pass" if all(c["ok"] for c in run.state["checks"] if c["stage"] == st) else "fail"
 
 
@@ -859,36 +839,18 @@ def stage_install(run):
         time.sleep(15)  # the graphical menu draws; its first item is "Install Perch to this Chromebook"
         s.shot("menu-install-item")
         s.q.send_key("ret")  # chosen in the graphical menu, with the virtual keyboard
-        # with an installer on the stick, a question comes first: Perch only, or Perch with the installer
-        w = s.con.wait_for(r"Choose what to install|Type ERASE", 300, start=m.end())
+        w = s.con.wait_for(r"Type ERASE", 300, start=m.end())  # no question about installers: they stay on the stick
         if not w:
-            raise StageFail("no install question and no warning after Enter in the graphical menu")
-        names = iso_partitions(run.usb)
-        if w.group(0) == "Choose what to install":
-            p = s.con.wait_for(r"Choose by number", 120, start=w.end())
-            if not p:
-                raise StageFail("the install question has no 'Choose by number' prompt")
-            iso, options, too_large = parse_install_question(s.con.buf[w.start():p.end()])
-            titles = [t for _n, t in options]
-            run.check(st, "the install question offers 'Perch only'", any("Perch only" in t for t in titles),
-                      "; ".join(titles))
-            if run.internal_mib is not None:  # a small disk: only Perch fits, the installer is listed as too large
-                run.check(st, "small disk: the question offers only 'Perch only' and lists an installer as too large",
-                          len(titles) == 1 and "Perch only" in titles[0] and bool(too_large),
-                          "too large: %s" % "; ".join(too_large))
-            time.sleep(4)
-            s.shot("install-choice")
-            s.q.send_key("ret")  # Enter takes the default
-            w = s.con.wait_for(r"Type ERASE", 300, start=p.end())
-        else:  # an older image: no question, and the installer goes to the internal disk with Perch
-            iso = "DEBIAN-ISO" if "DEBIAN-ISO" in names else None
-        run.state["install_iso"] = iso
+            raise StageFail("no install warning after Enter in the graphical menu")
+        run.check(st, "no 'Choose what to install' question: installers are not copied",
+                  "Choose what to install" not in s.con.buf[m.end():])
+        run.state["install_iso"] = None
         run.save()
-        if not w:
-            raise StageFail("the install warning did not appear after the install question")
         run.check(st, "'Install Perch' chosen in the graphical menu opens the warning", True)
         run.check(st, "warning names the internal disk (vda)", "vda" in s.con.buf[m.end():])
         run.check(st, "warning says everything is erased", bool(re.search(r"erased", s.con.buf[m.end():], re.I)))
+        run.check(st, "warning lists the 1 GiB PERCH-SWAP partition and says installers stay on the stick",
+                  "PERCH-SWAP" in s.con.buf[m.end():] and "installers stay on the USB stick" in s.con.buf[m.end():])
         time.sleep(4)
         s.shot("install-warning")
         s.q.type_text("ERASE", delay=0.3)
@@ -915,18 +877,18 @@ def stage_install(run):
         s.close(kill=True)
     if code is None:
         raise StageFail("QEMU did not exit after Enter")
-    problems = check_install_layout(run.internal, run.usb, iso=iso)
-    run.check(st, "internal GPT matches the layout of spec section 1 (names, types, sizes, A=2/0/1, B=1/0/1)",
+    problems = check_install_layout(run.internal, run.usb)
+    run.check(st, "internal GPT is the new layout: A=2/0/1, B=1/0/1, PERCH and a 1 GiB Linux swap partition",
               not problems, "; ".join(problems))
     usbp = {p["name"]: p for p in image.read_gpt(run.usb)["parts"]}
     inp = {p["name"]: p for p in image.read_gpt(run.internal)["parts"]}
     pairs = [("PERCH-KERN-A", "PERCH-KERN"), ("PERCH-KERN-B", "PERCH-KERN")]
-    if iso:
-        pairs.append((iso, iso))  # the installer partition is a copy of the stick's, under the same name
     for kname, uname in pairs:
         if kname in inp and uname in usbp:
             same = part_sha(run.usb, usbp[uname]) == part_sha(run.internal, inp[kname], usbp[uname]["size"])
             run.check(st, "%s starts with the stick's %s, byte for byte" % (kname, uname), same)
+    run.check(st, "PERCH-SWAP has a swap signature (SWAPSPACE2) and the label PERCH-SWAP",
+              swap_signature(run.internal) == (b"SWAPSPACE2", b"PERCH-SWAP"), repr(swap_signature(run.internal)))
     try:
         run.check(st, "PERCH bundle files equal the stick's",
                   bundle_hashes(run.internal) == bundle_hashes(run.usb))
@@ -1252,8 +1214,8 @@ def stage_states(run):
                   "Update Perch on this Chromebook" not in top)
         view, entries, pos = menu_entries(s)
         titles = [t for _n, t in entries]
-        run.check(st, "same version: More offers 'Reinstall Perch (erases the internal disk)'",
-                  "n) Reinstall Perch (erases the internal disk)" in s.con.buf)
+        run.check(st, "same version: More offers 'Erase and reinstall Perch (erases the internal disk)'",
+                  "n) Erase and reinstall Perch (erases the internal disk)" in s.con.buf)
         qemutest.power_off(s.con, pos)
         s.wait_exit(180)
     finally:

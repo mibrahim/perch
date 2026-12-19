@@ -305,6 +305,154 @@ class UbuntuTest(unittest.TestCase):
             with open(os.path.join(target, "etc", "initramfs-tools", "modules")) as f:
                 self.assertEqual(f.read(), "mt6358-regulator\nmt6359-regulator\nusb_storage\nuas\n")
 
+    # ---------------------------------------------------------------- PERCH-SWAP
+    SWAP_TYPE = "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"
+
+    def test_the_autoinstall_keeps_perch_swap_as_a_preserved_partition_with_its_type(self):
+        text = self.ash("ub_autoinstall mmcblk0 4000000 25165824 1:2048:8192:fe3a2a5d-4f32-41a7-b725-accc3285a309 "
+                        "4:51200:2097152:%s" % self.SWAP_TYPE)
+        self.assertIn("{type: partition, id: part4, device: disk0, number: 4, offset: %d, size: %d, "
+                      "partition_type: %s, preserve: true}" % (51200 * 512, 2097152 * 512, self.SWAP_TYPE), text)
+        # no format or mount of it: subiquity then keeps adding Ubuntu's own swap file (it drops that when a swap
+        # partition is mounted); the new system's fstab line comes from the watcher
+        self.assertNotIn("fstype: swap", text)
+        self.assertNotIn("swap:", text)
+
+    @unittest.skipUnless(busybox_runs() and CGPT, "BusyBox does not run here or cgpt is not installed")
+    def test_the_swap_partition_is_found_by_name_and_type(self):
+        node = os.path.join(self.dev, "mmcblk0")
+        g = [str(uuid.uuid4()) for _ in range(3)]
+        write_gpt_image(node, [
+            dict(name="PERCH", type="EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", guid=g[0], start=2048, size=2048),
+            dict(name="PERCH-SWAP", type="EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", guid=g[1], start=4096, size=2048),
+            dict(name="other-swap", type=self.SWAP_TYPE.upper(), guid=g[2], start=8192, size=2048),
+        ], 65536 * 512)
+        # right name, wrong type; right type, wrong name: neither
+        self.assertEqual(self.ash('ub_swap_uuid mmcblk0; echo "[$UB_SWAP_UUID]"').strip(), "[]")
+        write_gpt_image(node, [
+            dict(name="PERCH-SWAP", type=self.SWAP_TYPE.upper(), guid=g[1], start=4096, size=2048),
+            dict(name="other-swap", type=self.SWAP_TYPE.upper(), guid=g[2], start=8192, size=2048),
+        ], 65536 * 512)
+        self.assertEqual(self.ash('ub_swap_uuid mmcblk0; echo "[$UB_SWAP_UUID]"').strip(), "[%s]" % g[1].lower())
+
+    def watcher_script(self, uuid_value):
+        script = os.path.join(self.tmp, "watch-%s.sh" % (uuid_value or "none"))
+        text = self.ash("UB_SWAP_UUID=%s; ub_watcher\n" % uuid_value)
+        target = os.path.join(self.tmp, "target")
+        with open(script, "w") as f:
+            f.write(text.replace("/target/", target + "/"))
+        return script, target
+
+    @unittest.skipUnless(busybox_runs(), "BusyBox does not run here")
+    def test_the_watcher_adds_the_fstab_line_once_and_only_after_curtin_wrote_the_fstab(self):
+        script, target = self.watcher_script("1234abcd-0000-4000-8000-000000000001")
+        env, ash = {"PATH": self.bin}, os.path.join(self.bin, "ash")
+        self.write(os.path.join(target, "etc", "os-release"), "NAME=Ubuntu\n")
+        # a fstab with only comments (curtin has not written the real one): nothing is added, "now" gives up
+        self.write(os.path.join(target, "etc", "fstab"), "# / was on /dev/vda5 during curtin installation\n")
+        subprocess.run([ash, script, "now"], check=True, env=env)
+        with open(os.path.join(target, "etc", "fstab")) as f:
+            self.assertNotIn("PERCH-SWAP", f.read())
+        # the waiting watcher adds it once the real root line is there
+        waiter = subprocess.Popen([ash, script], env=env)
+        time.sleep(1)
+        self.assertIsNone(waiter.poll())
+        self.write(os.path.join(target, "etc", "fstab"),
+                   "# / was on /dev/vda5 during curtin installation\n/dev/disk/by-uuid/x / ext4 defaults 0 1\n")
+        self.assertEqual(waiter.wait(30), 0)
+        for _ in range(2):  # and the late command does not add it again
+            subprocess.run([ash, script, "now"], check=True, env=env)
+        with open(os.path.join(target, "etc", "fstab")) as f:
+            lines = f.read().splitlines()
+        self.assertEqual([x for x in lines if "PERCH-SWAP" in x],
+                         ["PARTUUID=1234abcd-0000-4000-8000-000000000001 none swap sw,pri=10,nofail 0 0 # PERCH-SWAP"])
+        self.assertEqual(lines[-1].split()[2], "swap")  # appended, the root line stays
+
+    @unittest.skipUnless(busybox_runs(), "BusyBox does not run here")
+    def test_the_watcher_without_a_swap_partition_leaves_the_fstab_alone(self):
+        script, target = self.watcher_script("")
+        self.write(os.path.join(target, "etc", "os-release"), "NAME=Ubuntu\n")
+        self.write(os.path.join(target, "etc", "fstab"), "/dev/x / ext4 defaults 0 1\n")
+        subprocess.run([os.path.join(self.bin, "ash"), script, "now"], check=True, env={"PATH": self.bin})
+        with open(os.path.join(target, "etc", "fstab")) as f:
+            self.assertEqual(f.read(), "/dev/x / ext4 defaults 0 1\n")
+
+    def swap_run(self, partname="PERCH-SWAP", ptype=None, fstype="swap", removable=0, dtype="MMC", disk="mmcblk0",
+                 active=False):
+        """Runs the live system's swap.sh on a fake sysfs with fake blkid and swapon: returns the tool calls."""
+        run2 = self.fragment_run(False)
+        with open(os.path.join(run2, "run", "perch", "swap.sh")) as f:
+            script = f.read()
+        self.add_disk(disk, "platform/mmc/mmc0" if disk.startswith("mmc") else "pci/ata", 65536,
+                      ((4, 2048, 2048),), dtype=dtype, removable=removable, gpt=False)
+        pname = disk + ("p4" if disk[-1].isdigit() else "4")
+        self.write(os.path.join(self.devices, "platform/mmc/mmc0" if disk.startswith("mmc") else "pci/ata",
+                                "block", disk, pname, "uevent"), "PARTNAME=%s\n" % partname)
+        fakebin, calls = os.path.join(self.tmp, "fakebin"), os.path.join(self.tmp, "calls")
+        os.makedirs(fakebin)
+        self.write(os.path.join(self.tmp, "ptype"), (ptype or self.SWAP_TYPE).upper() + "\n")
+        self.write(os.path.join(self.tmp, "fstype"), fstype + "\n")
+        self.write(os.path.join(fakebin, "blkid"), '#!/bin/sh\ncase "$*" in *PART_ENTRY_TYPE*) cat %s/ptype;; *TYPE*) cat %s/fstype;; esac\n'
+                   % (self.tmp, self.tmp))
+        for name in ("swapon", "mkswap"):
+            self.write(os.path.join(fakebin, name), '#!/bin/sh\necho "%s $*" >> %s\n' % (name, calls))
+        for name in ("blkid", "swapon", "mkswap"):
+            os.chmod(os.path.join(fakebin, name), 0o755)
+        devdir = os.path.join(self.tmp, "devnodes")
+        os.makedirs(devdir)
+        self.write(os.path.join(devdir, pname), "")
+        self.write(os.path.join(self.tmp, "swaps"),
+                   "Filename Type Size Used Priority\n" + ("%s/%s partition 1 0 10\n" % (devdir, pname) if active else ""))
+        body = script.replace("/sys/class/block", self.sys).replace("/dev/kmsg", os.path.join(self.tmp, "kmsg")) \
+            .replace("/dev/$n", devdir + "/$n").replace("/proc/swaps", os.path.join(self.tmp, "swaps")) \
+            .replace('[ -b "$dev" ]', '[ -e "$dev" ]')
+        self.write(os.path.join(self.tmp, "swap.sh"), body)
+        r = subprocess.run(["/bin/sh", os.path.join(self.tmp, "swap.sh")], capture_output=True, text=True,
+                           env={"PATH": fakebin + ":/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if not os.path.exists(calls):
+            return []
+        with open(calls) as f:
+            return [x.replace(devdir, "DEV") for x in f.read().splitlines()]
+
+    def test_swap_sh_turns_on_the_internal_swap_partition_at_a_low_priority_and_never_makes_it(self):
+        self.assertEqual(self.swap_run(), ["swapon -p 10 DEV/mmcblk0p4"])
+
+    def test_swap_sh_does_nothing_for_anything_else(self):
+        for label, kw in (("another name", dict(partname="other")),
+                          ("another type", dict(ptype="ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")),
+                          ("no swap signature", dict(fstype="")),
+                          ("a swap signature of nothing swap", dict(fstype="ext4")),
+                          ("a removable disk", dict(removable=1)),
+                          ("an SD card", dict(dtype="SD")),
+                          ("already on", dict(active=True))):
+            with self.subTest(label):
+                self.tearDown_fake()
+                self.assertEqual(self.swap_run(**kw), [])
+
+    def tearDown_fake(self):
+        for d in ("fakebin", "devnodes", "fake-run", "fake-root", "sys", "calls", "kmsg"):
+            path = os.path.join(self.tmp, d)
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            elif os.path.exists(path):
+                os.remove(path)
+        os.makedirs(self.sys)
+        os.makedirs(self.devices, exist_ok=True)
+
+    def test_the_fragment_starts_swap_sh_after_zram_in_its_own_unit(self):
+        run2 = self.fragment_run(False)
+        for _ in range(100):
+            if os.path.lexists(os.path.join(run2, "run", "systemd", "system", "sysinit.target.wants", "perch-swap.service")):
+                break
+            time.sleep(0.1)
+        with open(os.path.join(run2, "run", "systemd", "system", "perch-swap.service")) as f:
+            text = f.read()
+        self.assertIn("After=perch-zram.service", text)
+        self.assertIn("ExecStart=-/bin/sh ", text)
+        self.assertIn("swap.sh wait", text)
+        self.assertNotIn("Type=oneshot", text)   # a minute of waiting for a disk that is not there delays no boot
+
     # ---------------------------------------------------------------- ARGS
     @unittest.skipUnless(busybox_runs(), "BusyBox does not run here")
     def test_the_option_goes_before_the_dashes(self):
@@ -434,7 +582,7 @@ class UbuntuTest(unittest.TestCase):
         with open(os.path.join(ROOT, "initramfs", "casper", "zz-perch-modules")) as f:
             fragment = f.read()
         # sourced by /init: it must not exit or stop on an error (the zram script inside the here-document may)
-        sourced = fragment[:fragment.index("<<'ZEOF'")] + fragment[fragment.index("\nZEOF\n") + 6:]
+        sourced = re.sub(r"<<'(\w+)'.*?\n\1\n", "", fragment, flags=re.S)
         self.assertNotIn("exit", sourced)
         self.assertNotIn("set -e", sourced)
         src = os.path.join(self.tmp, "fake-root")

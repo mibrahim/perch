@@ -1284,13 +1284,16 @@ rescue_shell() {
 
 # ------------------------------------------------------------------ main
 # n: install_perch (install, reinstall), update_perch or repair_perch, from selfinstall.sh; only when offered
-install_choice() {
+install_choice() { # [erase]: the n key; "erase" is the e key (Erase and reinstall), offered next to Update and Repair
 	[ -n "$OFFER_KIND" ] || { out "Unknown choice '$CHOICE'."; return; }
 	case $OFFER_KIND in
 		update) _ic=update_perch;;
 		repair) _ic=repair_perch;;
 		*) _ic=install_perch;;
 	esac
+	if [ "$1" = erase ]; then
+		case $OFFER_KIND in update|repair) _ic=install_perch;; *) out "Unknown choice '$CHOICE'."; return;; esac
+	fi
 	autolog_hold
 	if have_fn $_ic; then $_ic; else out "Unknown choice '$CHOICE'."; fi
 	autolog_release
@@ -1409,6 +1412,7 @@ main() {
 			k|K) if [ $INSTALLED = 1 ]; then keep_perch; else out "Unknown choice '$CHOICE'."; fi;;
 			u|U) if [ $INSTALLED = 1 ]; then remove_perch; else out "Unknown choice '$CHOICE'."; fi;;
 			n|N) install_choice;;
+			e|E) install_choice erase;;
 			b|B) release_all; reboot -f;;
 			p|P) release_all; poweroff -f;;
 			*)

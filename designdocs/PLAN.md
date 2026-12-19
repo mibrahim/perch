@@ -167,12 +167,15 @@ tools.
 | Drive | 1 | 2 | 3 | 4 | then |
 |---|---|---|---|---|---|
 | USB | `PERCH-KERN` | `PERCH` | `DEBIAN-ISO` (netinst) | `PERCH-ISO`, `PERCH-ISO-2`, ... (`--additional-iso`) | |
-| Internal disk | `PERCH-KERN-A` | `PERCH-KERN-B` (update slot, try once) | `PERCH` | the one installer chosen at install time, or none | free for the user's Linux |
+| Internal disk | `PERCH-KERN-A` | `PERCH-KERN-B` (update slot, try once) | `PERCH` | `PERCH-SWAP` (1 GiB Linux swap) | free for the user's Linux |
 
-The installer on the internal disk is a choice made when Perch is installed ("Perch only" or "Perch with" one
-of the stick's installers; Debian's is the default when it fits). It keeps its partition name. Update and
-Repair never add or remove such a partition. The Debian installer's media search is helped for `DEBIAN-ISO`
-only.
+No installer is copied to the internal disk: installers stay on the USB stick (or on another stick, which
+appears in the menu). The fourth partition is `PERCH-SWAP`, a plain 1 GiB swap partition (Linux swap type GUID
+0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, a swap signature written by the install) for the systems that run from the
+disk, because the eMMC of a small Chromebook is short of memory; the rest of the disk stays unpartitioned.
+Disks installed by earlier 0.2.0 builds have `DEBIAN-ISO` or `PERCH-ISO` there instead: they are listed, started
+and updated as before (the update changes no partition); "Erase and reinstall Perch" gives them the new layout.
+The Debian installer's media search is helped for `DEBIAN-ISO` only.
 
 **Two images: `perch-arm64.img` and `perch-armhf.img`.** 64-bit and 32-bit ARM Chromebooks need different
 kernels and a different kernel-partition format, so one image cannot cover both.

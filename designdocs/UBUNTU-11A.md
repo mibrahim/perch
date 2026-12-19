@@ -142,3 +142,23 @@ unattended-upgrades only when it has a network), which is why the first tests ne
 
   The offline run needs about 1 GB of swap even though it runs no updates: a 4 GB machine without zram is
   tight there too. The victim of the control's kill was not identified (the guest was too slow to ask).
+
+## PERCH-SWAP (the internal disk's swap partition)
+
+Perch's install writes a fourth partition, `PERCH-SWAP` (1 GiB, Linux swap type, swap signature made by Perch's
+install; see PLAN.md). Ubuntu uses it like this:
+
+* **Live session.** `/run/perch/swap.sh` (written by `casper/zz-perch-modules`, started by `perch-swap.service`
+  after zram) turns on a partition that is called `PERCH-SWAP` (its GPT name, `PARTNAME` in sysfs), has the Linux
+  swap type (`blkid -p`: `PART_ENTRY_TYPE`), already has a swap signature (`TYPE=swap`) and is on a fixed internal
+  disk (not removable, not USB, an MMC type for mmcblk), with `swapon -p 10`, below zram's 100. It never runs
+  mkswap and never touches another swap partition. A plain Ubuntu ISO on a second stick gets it too.
+* **curtin and swapoff.** curtin switches off the swap of a disk it partitions; the watcher
+  (`target-watch.sh`) therefore runs `swap.sh` again as soon as /target has the system, before the updates.
+* **Installed system.** The partition is kept in the autoinstall storage config as a preserved partition with its
+  type, and has no format or mount entry there. subiquity then still adds Ubuntu's own swap file (it drops the
+  file when a swap *partition* has a mount in the storage config). The watcher waits for curtin's real `/etc/fstab`
+  (a line that is not a comment and has `/` as its mount point) and appends
+  `PARTUUID=<uuid> none swap sw,pri=10,nofail 0 0 # PERCH-SWAP` once; the late commands run it again without
+  waiting. `nofail`: the system starts when the partition is gone.
+

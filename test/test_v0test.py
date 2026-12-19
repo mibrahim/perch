@@ -360,15 +360,15 @@ class LayoutAndSnapshot(Tmp):
              "start": 4096, "size": 2048, "attrs": image.cros_attrs(1, 0, True)},
             {"name": "PERCH", "type": DATA, "guid": "2" * 8 + "-0000-4000-8000-000000000003",
              "start": 6144, "size": 4096},
-            {"name": "DEBIAN-ISO", "type": DATA, "guid": "2" * 8 + "-0000-4000-8000-000000000004",
-             "start": 10240, "size": 2048},
+            {"name": "PERCH-SWAP", "type": v0test.SWAP_GUID, "guid": "2" * 8 + "-0000-4000-8000-000000000004",
+             "start": 10240, "size": v0test.SWAP_SECTORS},
         ]
-        image.write_gpt_image(good, ints, 32 * MiB)
+        image.write_gpt_image(good, ints, 2 * 1024 * MiB)
         self.assertEqual(v0test.check_install_layout(good, usb, 0, 0), [])
         self.assertTrue(v0test.check_install_layout(good, usb))  # the real least sizes are far larger
         bad = self.path("bad.img")
         ints[0]["attrs"] = image.cros_attrs(2, 1, False)  # wrong flags for slot A
-        image.write_gpt_image(bad, ints, 32 * MiB)
+        image.write_gpt_image(bad, ints, 2 * 1024 * MiB)
         problems = v0test.check_install_layout(bad, usb, 0, 0)
         self.assertTrue(any("PERCH-KERN-A" in p and "want (2, 0, 1)" in p for p in problems), problems)
 
@@ -517,7 +517,7 @@ class CoreTier(Tmp):
 class InstallerLayout(Tmp):
     """Disks made with the names of the v0 layout: the stick's installers and the internal disk's (no cgpt needed)."""
 
-    def make(self, name, parts):
+    def make(self, name, parts, bytes_=64 * MiB):
         """parts: (name, type, sectors, attrs or None) in order; the partitions follow one another."""
         out, start = [], 2048
         for i, (pn, typ, size, attrs) in enumerate(parts):
@@ -528,7 +528,7 @@ class InstallerLayout(Tmp):
             out.append(d)
             start += size
         p = self.path(name)
-        image.write_gpt_image(p, out, 64 * MiB)
+        image.write_gpt_image(p, out, bytes_)
         return p
 
     def stick(self, name, isos):
@@ -537,8 +537,9 @@ class InstallerLayout(Tmp):
         parts += [(n, DATA, 1024, None) for n in isos]
         return self.make(name, parts)
 
-    def internal(self, name, isos):
-        """The internal disk after Install Perch: the two kernels (A=2/0/1, B=1/0/1), PERCH and the installers."""
+    def internal(self, name, isos=()):
+        """The internal disk after Install Perch: the two kernels (A=2/0/1, B=1/0/1), PERCH and, at the end, the swap
+        partition (ISOS: partitions an older Perch had put there)."""
         parts = [("PERCH-KERN-A", KERNEL, 2048, image.cros_attrs(2, 0, 1)),
                  ("PERCH-KERN-B", KERNEL, 2048, image.cros_attrs(1, 0, 1)), ("PERCH", DATA, 4096, None)]
         parts += [(n, DATA, 1024, None) for n in isos]
@@ -560,61 +561,37 @@ class InstallerLayout(Tmp):
         self.assertEqual(v0test.iso_partitions(p), ["PERCH-ISO"])
         self.assertTrue(v0test.has_installer(p))
 
-    def test_layout_with_perch_alone(self):
-        usb = self.stick("u.img", [])
-        good = self.internal("i.img", [])
-        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0, iso=None), [])
-        # a stick without installers expects none by default either
-        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0), [])
-        # with a stick's installer, Perch alone is wrong when the default is DEBIAN-ISO
-        usb_iso = self.stick("u2.img", ["DEBIAN-ISO"])
-        self.assertEqual(v0test.check_install_layout(good, usb_iso, 0, 0, iso=None), [])
-        self.assertTrue(v0test.check_install_layout(good, usb_iso, 0, 0))
+    def test_layout_is_perch_and_the_swap_whatever_the_stick_carries(self):
+        for isos in ([], ["DEBIAN-ISO"], ["DEBIAN-ISO", "PERCH-ISO", "PERCH-ISO-2"]):
+            usb = self.stick("u%d.img" % len(isos), isos)
+            good = self.make("i%d.img" % len(isos), [
+                ("PERCH-KERN-A", KERNEL, 2048, image.cros_attrs(2, 0, 1)),
+                ("PERCH-KERN-B", KERNEL, 2048, image.cros_attrs(1, 0, 1)), ("PERCH", DATA, 4096, None),
+                ("PERCH-SWAP", v0test.SWAP_GUID, v0test.SWAP_SECTORS, None)], bytes_=2 * 1024 * MiB)
+            self.assertEqual(v0test.check_install_layout(good, usb, 0, 0), [], isos)
 
-    def test_layout_with_several_installers_on_the_stick(self):
-        usb = self.stick("u.img", ["DEBIAN-ISO", "PERCH-ISO", "PERCH-ISO-2"])
-        good = self.internal("i.img", ["PERCH-ISO-2"])
-        self.assertEqual(v0test.check_install_layout(good, usb, 0, 0, iso="PERCH-ISO-2"), [])
-        problems = v0test.check_install_layout(good, usb, 0, 0, iso="PERCH-ISO")
-        self.assertTrue(problems, "PERCH-ISO is not on the internal disk")
+    def test_a_copied_installer_or_a_missing_or_small_swap_is_a_problem(self):
+        usb = self.stick("u.img", ["DEBIAN-ISO"])
+        base = [("PERCH-KERN-A", KERNEL, 2048, image.cros_attrs(2, 0, 1)),
+                ("PERCH-KERN-B", KERNEL, 2048, image.cros_attrs(1, 0, 1)), ("PERCH", DATA, 4096, None)]
+        copied = self.make("c.img", base + [("DEBIAN-ISO", DATA, 2048, None)], bytes_=2 * 1024 * MiB)
+        self.assertTrue(v0test.check_install_layout(copied, usb, 0, 0))
+        small = self.make("s.img", base + [("PERCH-SWAP", v0test.SWAP_GUID, 2048, None)], bytes_=2 * 1024 * MiB)
+        self.assertTrue(any("PERCH-SWAP" in p and "want 2097152" in p for p in v0test.check_install_layout(small, usb, 0, 0)))
+        wrong = self.make("w.img", base + [("PERCH-SWAP", DATA, v0test.SWAP_SECTORS, None)], bytes_=2 * 1024 * MiB)
+        self.assertTrue(any("PERCH-SWAP: type" in p for p in v0test.check_install_layout(wrong, usb, 0, 0)))
 
-    def test_installer_size_is_checked(self):
-        usb = self.stick("u.img", ["PERCH-ISO-2"])
-        bad = self.make("b.img", [("PERCH-KERN-A", KERNEL, 2048, image.cros_attrs(2, 0, 1)),
-                                  ("PERCH-KERN-B", KERNEL, 2048, image.cros_attrs(1, 0, 1)),
-                                  ("PERCH", DATA, 4096, None), ("PERCH-ISO-2", DATA, 2048, None)])
-        problems = v0test.check_install_layout(bad, usb, 0, 0, iso="PERCH-ISO-2")
-        self.assertTrue(any("PERCH-ISO-2" in p and "2048 sectors, want 1024" in p for p in problems), problems)
-
-
-QUESTION = ("Choose what to install on /dev/vda:\n"
-            "  1) Perch with the Debian 13.8.0 netinst installer (default)\n"
-            "  2) Perch only\n"
-            "Choose by number [1]: ")
-QUESTION_TOO_LARGE = ("Choose what to install on /dev/vda:\r\n"
-                      "  Too large for this disk:\r\n"
-                      "    Debian 13.8.0 netinst installer\r\n"
-                      "  1) Perch only (default)\r\n"
-                      "Choose by number [1]: ")
-
-
-class InstallQuestion(unittest.TestCase):
-    def test_default_is_the_debian_installer(self):
-        default, options, too_large = v0test.parse_install_question(QUESTION)
-        self.assertEqual(default, "DEBIAN-ISO")
-        self.assertEqual(options, [("1", "Perch with the Debian 13.8.0 netinst installer (default)"),
-                                   ("2", "Perch only")])
-        self.assertEqual(too_large, [])
-
-    def test_default_is_perch_only_when_the_installer_is_too_large(self):
-        default, options, too_large = v0test.parse_install_question(QUESTION_TOO_LARGE)
-        self.assertIsNone(default)
-        self.assertEqual(options, [("1", "Perch only (default)")])
-        self.assertEqual(too_large, ["Debian 13.8.0 netinst installer"])
-
-    def test_a_question_without_default_is_refused(self):
-        with self.assertRaises(ValueError):
-            v0test.parse_install_question("  1) Perch only\nChoose by number [1]: ")
+    def test_the_swap_signature_is_read_from_the_partition(self):
+        p = self.make("sw.img", [("PERCH", DATA, 4096, None), ("PERCH-SWAP", v0test.SWAP_GUID, 4096, None)])
+        self.assertEqual(v0test.swap_signature(p), (b"\0" * 10, b"\0" * 10))
+        with open(p, "r+b") as f:
+            start = [x for x in image.read_gpt(p)["parts"] if x["name"] == "PERCH-SWAP"][0]["start"] * 512
+            f.seek(start + 1052)
+            f.write(b"PERCH-SWAP")
+            f.seek(start + 4086)
+            f.write(b"SWAPSPACE2")
+        self.assertEqual(v0test.swap_signature(p), (b"SWAPSPACE2", b"PERCH-SWAP"))
+        self.assertIsNone(v0test.swap_signature(self.stick("none.img", [])))
 
 
 class BuiltInRows(unittest.TestCase):

@@ -3,11 +3,12 @@
 """Command line: perch build | test | write | install."""
 
 import argparse
+import glob
 import os
 import sys
 
 from . import build as build_mod
-from . import image, kernel
+from . import debiso, image, kernel
 
 
 KERNELS = kernel.OWN_FLAVOURS + kernel.FLAVOURS
@@ -27,8 +28,117 @@ def flavours(choice, board):
     return [choice or build_mod.default_kernel(board)]
 
 
+def _mib(nbytes):
+    return "%d MiB" % ((nbytes + (1 << 20) - 1) >> 20)
+
+
+def valid_iso(path):
+    """(absolute path, size in bytes) of an installer ISO, or (None, the reason)."""
+    path = os.path.abspath(os.path.expanduser(path.strip().strip("'\"")))
+    if not os.path.isfile(path):
+        return None, "no such file: %s" % path
+    try:
+        return path, image.check_iso(path)
+    except SystemExit as e:
+        return None, str(e)
+
+
+def image_estimate(isos):
+    """About how large the image gets: the standard partitions and the ISOs, each rounded up to whole MiB."""
+    base = (2048 + (build_mod.KERN_MIB + build_mod.PERCH_MIB) * 2048 + 2048) * 512
+    return base + sum(((n + (1 << 20) - 1) >> 20) << 20 for n in isos)
+
+
+def ask_iso(ask, say, what, found=None):
+    """Asks for the path of an ISO until it is one; Enter takes FOUND. Returns (path, bytes), or None on an empty
+    answer when nothing was offered."""
+    while True:
+        offer = " [%s]" % found if found else " (empty: none)"
+        answer = ask("Path of %s%s: " % (what, offer)).strip()
+        if not answer:
+            if found:
+                answer = found
+            else:
+                return None
+        path, size = valid_iso(answer)
+        if path:
+            return path, size
+        say("  %s: try again" % size)
+
+
+def ask_installers(ask=input, say=print, downloads=None):
+    """The questions of 'perch build' on a terminal: which installers go on the stick. Returns a dict with the
+    build arguments it decides: iso (replaces the bundled Debian one), no_iso, additional_iso (a list). The
+    standard answer (Enter) is today's image: the Debian netinst installer."""
+    downloads = downloads or os.path.expanduser("~/Downloads")
+    deb = debiso.SIZE
+    say("")
+    say("Which installers go on the USB stick?")
+    say("  1) Debian %s netinst (%s)  [default]" % (debiso.VERSION, _mib(deb)))
+    say("  2) Ubuntu Desktop (your ISO; the image grows by its size)")
+    say("  3) Both: Debian and Ubuntu Desktop")
+    say("  4) My own installer ISO(s), with or without Debian")
+    say("  5) None: I keep my installer on a separate USB stick")
+    say("Perch's own parts are about %s." % _mib(image_estimate([])))
+    while True:
+        choice = ask("Choose by number [1]: ").strip() or "1"
+        if choice in ("1", "2", "3", "4", "5"):
+            break
+        say("  not a listed number: try again")
+    if choice == "1":
+        say("Image: Perch and the Debian installer, about %s." % _mib(image_estimate([deb])))
+        return {"iso": None, "no_iso": False, "additional_iso": []}
+    if choice == "5":
+        say("Image: Perch alone, about %s." % _mib(image_estimate([])))
+        say("")
+        say("Your installer goes on a separate USB stick: write its ISO to the stick (a plain copy of the ISO is")
+        say("enough, for example with dd), and plug that stick in next to Perch's. It appears in Perch's menu.")
+        say("Perch also finds Linux systems on the Chromebook's own disk and on any other stick.")
+        return {"iso": None, "no_iso": True, "additional_iso": []}
+    isos = []
+    keep_debian = choice == "3"
+    if choice in ("2", "3"):
+        pool = sorted(glob.glob(os.path.join(downloads, "ubuntu-*-desktop-arm64*.iso")))
+        got = ask_iso(ask, say, "the Ubuntu Desktop ISO", pool[-1] if pool else None)
+        while got is None:
+            say("  an ISO is needed for this choice")
+            got = ask_iso(ask, say, "the Ubuntu Desktop ISO")
+        isos.append(got)
+    else:
+        # more than one ISO is possible only next to the Debian installer (the build adds them after it)
+        keep_debian = ask("Keep the Debian installer on the stick too? [Y/n]: ").strip().lower() not in ("n", "no")
+        while keep_debian or not isos:
+            more = ask_iso(ask, say, "installer ISO %d" % (len(isos) + 1))
+            if more is None:
+                if isos:
+                    break
+                say("  an ISO is needed for this choice")
+                continue
+            isos.append(more)
+            if not keep_debian:
+                break
+    if keep_debian:
+        paths = {"iso": None, "no_iso": False, "additional_iso": [p for p, _ in isos]}
+        total = [deb] + [n for _, n in isos]
+    else:
+        paths = {"iso": isos[0][0], "no_iso": False, "additional_iso": []}
+        total = [isos[0][1]]
+    say("Image: Perch and %d installer(s), about %s." % (len(total), _mib(image_estimate(total))))
+    return paths
+
+
+def wants_questions(a):
+    """Questions only on a terminal and only when no flag already says which installers go on the image."""
+    if a.iso or a.additional_iso or a.no_iso or a.lite:
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def cmd_build(a):
     a.board = board_for(a.kernel, a.board)
+    if wants_questions(a):
+        chosen = ask_installers()
+        a.iso, a.no_iso, a.additional_iso = chosen["iso"], chosen["no_iso"], chosen["additional_iso"] or None
     # relative paths are resolved here; a missing file or a non-ISO is refused before any build work
     additional = [os.path.abspath(p) for p in a.additional_iso or []]
     for p in additional:

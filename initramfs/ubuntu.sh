@@ -144,18 +144,25 @@ EOF
 	ub_late 'curtin in-target -- update-initramfs -u -k all'
 }
 
-ub_watcher() { # the script early-commands starts: puts the drivers into /target/etc; "now" skips the wait
+ub_watcher() { # the script early-commands starts: drivers and the swap partition into /target; "now" skips the waits
 	cat <<EOF
 #!/bin/sh
-# Perch: in the live system, writes the drivers the Chromebook needs into the new system's configuration for dracut
-# (Ubuntu 26.04's initramfs generator) and initramfs-tools, as soon as curtin has copied the system to /target:
-# its first initramfs is made right after that, before the updates that may run out of memory.
+# Perch: in the live system. 1) as soon as curtin has copied the system to /target, writes the drivers the Chromebook
+# needs into the new system's configuration for dracut (Ubuntu 26.04's initramfs generator) and initramfs-tools: its
+# first initramfs is made right after that, before the updates that may run out of memory. 2) swaps on PERCH-SWAP
+# again (curtin switches off the swap of a disk it partitions) and puts it into the new system's fstab once curtin
+# has written that. Everything is idempotent.
 n=0
 [ "\$1" = now ] || while [ ! -e /target/etc/os-release ] && [ "\$n" -lt 72000 ]; do sleep 0.25; n=\$((n + 1)); done
 [ -e /target/etc/os-release ] || exit 0
 mkdir -p /target/etc/dracut.conf.d /target/etc/initramfs-tools
 printf '%s\\n' 'hostonly="no"' 'force_drivers+=" $UB_DRIVERS "' > /target/etc/dracut.conf.d/90-perch.conf
 for m in $UB_DRIVERS; do grep -qx "\$m" /target/etc/initramfs-tools/modules 2>/dev/null || echo "\$m" >> /target/etc/initramfs-tools/modules; done
+[ -r $UB_RUN/swap.sh ] && { echo "perch: swap before: \$(grep -c '^/dev/' /proc/swaps) device(s)" > /dev/kmsg; sh $UB_RUN/swap.sh; echo "perch: swap after: \$(grep -c '^/dev/' /proc/swaps) device(s)" > /dev/kmsg; }
+[ -n "$UB_SWAP_UUID" ] || exit 0
+while [ "\$1" != now ] && ! grep -q '^[^#].*[[:space:]]/[[:space:]]' /target/etc/fstab 2>/dev/null && [ "\$n" -lt 72000 ]; do sleep 0.25; n=\$((n + 1)); done
+grep -q '^[^#].*[[:space:]]/[[:space:]]' /target/etc/fstab 2>/dev/null || exit 0
+grep -q 'PERCH-SWAP' /target/etc/fstab || printf '%s\\n' 'PARTUUID=$UB_SWAP_UUID none swap sw,pri=10,nofail 0 0 # PERCH-SWAP' >> /target/etc/fstab
 exit 0
 EOF
 }
@@ -184,11 +191,24 @@ ub_nopersistent() { # ARGS: with nopersistent added, unless the arguments alread
 	esac
 }
 
+ub_swap_uuid() { # DISK: sets UB_SWAP_UUID to the PARTUUID of its PERCH-SWAP partition (a Linux swap type), else empty
+	UB_SWAP_UUID=""
+	_us_n=$(si_node "$1")
+	for _us_k in $(si_numbers "$1"); do
+		[ "$(si_field "$_us_n" "$_us_k" -l)" = PERCH-SWAP ] || continue
+		[ "$(si_field "$_us_n" "$_us_k" -t | tr a-f A-F)" = "$SI_TYPE_SWAP" ] || continue
+		_us_u=$(si_field "$_us_n" "$_us_k" -u | tr A-F a-f)
+		case $_us_u in ''|*[!0-9a-f-]*) continue;; esac
+		UB_SWAP_UUID=$_us_u
+	done
+}
+
 ub_prepare() { # the autoinstall file, packed and appended to INITRD, then ARGS: 1 when that failed (ARGS unchanged)
 	_up_dir=$RUN/ubuntu
 	rm -rf "$_up_dir"
 	mkdir -p "$_up_dir/perch-ubuntu" || return 1
 	ub_autoinstall "$UB_DISK" "$UB_START" "$UB_SIZE" $UB_PARTS > "$_up_dir/perch-ubuntu/autoinstall.yaml" || return 1
+	ub_swap_uuid "$UB_DISK"
 	ub_watcher > "$_up_dir/perch-ubuntu/target-watch.sh" || return 1
 	# gzipped: the kernel unpacks the archives appended to the initramfs one after another
 	( set -o pipefail; cd "$_up_dir" && find perch-ubuntu | cpio -o -H newc 2>>"$LOG" | gzip > ub-autoinstall.gz ) ||

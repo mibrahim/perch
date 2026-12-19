@@ -4,7 +4,10 @@
 
     python3 -m perch.ubuntu_e2e install                 Perch (the image with the Ubuntu ISO) onto a blank 32 GiB virtual
                                                         eMMC; two 8 MiB disks stand in for mmcblk0boot0 and boot1
-    python3 -m perch.ubuntu_e2e ubuntu                  start Perch from that disk, choose "Install Ubuntu", answer yes
+    python3 -m perch.ubuntu_e2e ubuntu                  start Perch from that disk with the USB stick still plugged in
+                                                        (the installers are on the stick), choose "Install Ubuntu", answer yes
+    python3 -m perch.ubuntu_e2e oldlayout               an older Perch's disk (made with PERCH_E2E_IMAGE of that build and
+                                                        PERCH_E2E_CHOICE=1): its menu, then the stick's erase-and-reinstall
     python3 -m perch.ubuntu_e2e boot REGEX              start Perch from the disk again and choose the entry REGEX
     python3 -m perch.ubuntu_e2e check                   what the install did to Perch's partitions and to the stand-ins
 
@@ -26,6 +29,7 @@ IMG = os.environ.get("PERCH_E2E_IMAGE") or os.path.join(REPO, "out", "perch-0.2.
 WORK = os.environ.get("PERCH_E2E_WORK") or os.path.join(REPO, "build", "test", "ubinst")
 MEM = os.environ.get("PERCH_E2E_MEM", "3800M")   # the 11a shows a little under 4 GB usable
 NET = os.environ.get("PERCH_E2E_NET", "off")     # "on": the virtual machine reaches the outside network (updates run)
+# PERCH_E2E_CHOICE: the answer to "Choose by number" of an older Perch's install question; empty: no such question
 # a second plain Ubuntu ISO written raw to a virtual USB stick, for the check that Perch finds and starts it
 RAW_ISO = os.environ.get("PERCH_E2E_RAW_ISO")
 EXTRA = [os.path.join(WORK, "boot0.img"), os.path.join(WORK, "boot1.img")]  # stand-ins for mmcblk0boot0/1
@@ -95,8 +99,8 @@ def phase_install():
         m = v0test.wait_menu(s)
         time.sleep(15)
         s.q.send_key("ret")
-        choice = os.environ.get("PERCH_E2E_CHOICE", "2")   # "none": the image has no ISO, so no question
-        if choice != "none":
+        choice = os.environ.get("PERCH_E2E_CHOICE", "")   # an older Perch asks which installer to copy; this one does not
+        if choice:
             w = s.con.wait_for(r"Choose by number", 300, start=m.end())
             print(s.con.buf[m.end():][-900:])
             time.sleep(4)
@@ -181,7 +185,10 @@ def serve(s, pick, answers):
 def phase_menu(entry_rx, answer_yes):
     boot = fakefw.boot(run.internal, run.firmware_dir("ubuntu-%d" % time.time()))
     print(boot)
-    s = v0test.Session(run, "ubuntu", "x%d" % time.time(), boot, internal=run.internal, smp=8, accel="tcg,thread=multi")
+    # Perch starts from the internal disk; the stick with the installers stays plugged in, as on a Chromebook
+    stick = run.usb if os.environ.get("PERCH_E2E_STICK", "1") == "1" and os.path.exists(run.usb) else None
+    s = v0test.Session(run, "ubuntu", "x%d" % time.time(), boot, stick=stick, internal=run.internal, smp=8,
+                       accel="tcg,thread=multi")
     try:
         view, entries, pos = v0test.menu_entries(s)
         for n, t in entries:
@@ -204,6 +211,56 @@ def phase_menu(entry_rx, answer_yes):
         print("qemu exit:", s.wait_exit(60))
     finally:
         s.close(kill=True)
+
+
+def phase_oldlayout():
+    """The disk of an older Perch (an installer copy in partition 4): its menu lists and starts its installer; then
+    the stick's menu offers Update and Erase and reinstall; the erase flow (key e) gives the new layout."""
+    print("old layout:", [(p["num"], p["name"], p["size"]) for p in gpt_dump(run.internal)], flush=True)
+    boot = fakefw.boot(run.internal, run.firmware_dir("old-%d" % time.time()))
+    s = v0test.Session(run, "old", "internal", boot, internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        view, entries, pos = v0test.menu_entries(s)
+        for n, t in entries:
+            print("old disk entry", n, t)
+        print("the old disk lists an installer:", any("Install" in t for _n, t in entries))
+        s.shot("old-menu")
+        qemutest.power_off(s.con, pos)
+        print("powered off:", s.wait_exit(180))
+    finally:
+        s.close(kill=True)
+    before = gpt_dump(run.internal)
+    boot = fakefw.boot(run.usb, run.firmware_dir("reinstall-%d" % time.time()))
+    s = v0test.Session(run, "reinstall", "stick", boot, stick=run.usb, internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        m = v0test.wait_menu(s)
+        top = s.con.buf[:m.end()]
+        print("stick offers Update:", bool(re.search(r"n\) Update Perch on this Chromebook", top)))
+        print("stick offers Erase and reinstall:", bool(re.search(r"e\) Erase and reinstall Perch \(erases the internal disk\)", top)))
+        print("menu text:\n" + top[-1500:], flush=True)
+        s.shot("stick-menu")
+        s.con.send("e\n")
+        w = s.con.wait_for(r"Type ERASE", 300, start=m.end())
+        print("the erase flow asks for ERASE:", bool(w))
+        print(s.con.buf[w.start() - 1200:w.end()])
+        time.sleep(4)
+        s.con.send("ERASE\n")
+        y = s.con.wait_for(r"Type yes", 120, start=w.end())
+        time.sleep(3)
+        s.con.send("yes\n")
+        done = s.con.wait_for(r"Remove the USB stick", 3 * 3600, start=y.end())
+        print("reinstall finished:", bool(done))
+        time.sleep(4)
+        s.con.send("\n")
+        print("qemu exit:", s.wait_exit(300))
+    finally:
+        s.close(kill=True)
+    after = gpt_dump(run.internal)
+    print("new layout:", [(p["num"], p["name"], p["type"], p["start"], p["size"]) for p in after])
+    print("layout is the new one:", v0test.check_install_layout(run.internal, run.usb) == [], v0test.check_install_layout(run.internal, run.usb))
+    print("swap signature:", v0test.swap_signature(run.internal))
+    print("old installer partition gone:", not any(p["name"] in ("DEBIAN-ISO", "PERCH-ISO") for p in after))
+    return 0
 
 
 def phase_check():
@@ -240,5 +297,7 @@ if __name__ == "__main__":
         phase_menu(os.environ.get("PERCH_E2E_ENTRY", r"^Install Ubuntu"), True)
     elif ph == "boot":
         phase_menu(sys.argv[2], False)
+    elif ph == "oldlayout":
+        sys.exit(phase_oldlayout())
     elif ph == "check":
         sys.exit(phase_check())

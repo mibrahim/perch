@@ -189,7 +189,7 @@ offer_set() {
 	update) OFFER_KIND=update; OFFER_LABEL="Update Perch on this Chromebook ($2 -> $3)"
 		[ "$2" != "$3" ] || OFFER_LABEL="Update Perch on this Chromebook ($3, another build)";;
 	repair) OFFER_KIND=repair; OFFER_LABEL="Repair Perch on this Chromebook";;
-	reinstall) OFFER_KIND=reinstall; OFFER_LABEL="Reinstall Perch (erases the internal disk)";;
+	reinstall) OFFER_KIND=reinstall; OFFER_LABEL="Erase and reinstall Perch (erases the internal disk)";;
 	esac
 }
 
@@ -316,7 +316,9 @@ more_rows() {
 	printf 't\tTest options and self-test\t0\n'
 	printf 'r\tRescan\t0\n'
 	printf 's\tRescue shell\t0\n'
-	[ "$OFFER_KIND" = reinstall ] && printf 'n\tReinstall Perch (erases the internal disk)\t0\n'
+	[ "$OFFER_KIND" = reinstall ] && printf 'n\tErase and reinstall Perch (erases the internal disk)\t0\n'
+	# with Perch installed (updatable or in need of repair) the erase flow is its own key, next to Update
+	case $OFFER_KIND in update|repair) printf 'e\tErase and reinstall Perch (erases the internal disk)\t0\n';; esac
 	have_gui && printf 'x\tText menu\t0\n'
 	printf 'b\tReboot\t0\n'
 	printf 'p\tPower off\t0\n'
@@ -384,7 +386,9 @@ main_view() {
 		esac
 		out "  k) keep Perch (start it at every power-on)   u) take Perch out of the boot order"
 	fi
-	if [ -n "$OFFER_KIND" ] && [ "$OFFER_KIND" != reinstall ]; then out "  n) $OFFER_LABEL"; out ""; fi
+	if [ -n "$OFFER_KIND" ] && [ "$OFFER_KIND" != reinstall ]; then out "  n) $OFFER_LABEL"; fi
+	case $OFFER_KIND in update|repair) out "  e) Erase and reinstall Perch (erases the internal disk)";; esac
+	if [ -n "$OFFER_KIND" ] && [ "$OFFER_KIND" != reinstall ]; then out ""; fi
 	[ -s $RUN/items ] || out "  No bootable systems found."
 	mv_h=""
 	while IFS='	' read -r mv_hd mv_def mv_sub mv_cnt mv_name mv_det mv_kind mv_rid; do
@@ -482,6 +486,9 @@ model_records() {
 	install) printf 'I\t0\tn\t%s\tCopies Perch to the internal disk, which is erased. You confirm first.\t0\n' "$OFFER_LABEL";;
 	update) printf 'I\t0\tn\t%s\tUpdates Perch only; your systems and files stay. You confirm first.\t0\n' "$OFFER_LABEL";;
 	repair) printf 'I\t0\tn\t%s\tLets the laptop start Perch from its disk again. Erases nothing. You confirm first.\t0\n' "$OFFER_LABEL";;
+	esac
+	case $OFFER_KIND in update|repair)
+		printf 'I\t0\te\tErase and reinstall Perch\tErases the internal disk and installs Perch again, with a 1 GiB swap partition. You type ERASE and yes first.\t0\n';;
 	esac
 	mm_h=""
 	while IFS='	' read -r mm_hd mm_def mm_sub mm_cnt mm_name mm_det mm_kind mm_rid; do

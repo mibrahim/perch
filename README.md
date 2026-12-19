@@ -171,7 +171,25 @@ bin/perch build
 
 The build downloads what it needs, including the kernel source (150 MB; compiling it takes about two minutes
 on 32 cores, once) and the Debian 13.8.0 arm64 network installer (it uses your copy in `~/Downloads` if
-there is one), and checks both against pinned SHA256 sums. Write `out/perch-0.2.0-arm64.img` (about 900 MB)
+there is one), and checks both against pinned SHA256 sums.
+
+**Which installers go on the stick:** run in a terminal with none of `--iso`, `--additional-iso`, `--no-iso`
+and `--lite`, the build first asks. Enter takes the default, the Debian installer, as before:
+
+```
+Which installers go on the USB stick?
+  1) Debian 13.8.0 netinst (704 MiB)  [default]
+  2) Ubuntu Desktop (your ISO; the image grows by its size)
+  3) Both: Debian and Ubuntu Desktop
+  4) My own installer ISO(s), with or without Debian
+  5) None: I keep my installer on a separate USB stick
+```
+
+It shows the sizes and about how large the image becomes, offers an Ubuntu Desktop ISO it finds in
+`~/Downloads` (Perch never downloads Ubuntu: give it the path of your copy), and asks again when a path is not
+an ISO. With any of those four options, or when the input is not a terminal (scripts, tests), nothing is asked
+and the build is as it was. With **5** the image carries Perch alone (`--no-iso`): write your installer's ISO
+to **another USB stick** and plug it in next to Perch's; it appears in Perch's menu, as in step 6. Write `out/perch-0.2.0-arm64.img` (about 900 MB)
 to the stick with GNOME Disks ("Restore Disk Image"), balenaEtcher, or:
 
 ```bash
@@ -214,17 +232,18 @@ an item's other choices. **More...** holds rescue, settings, information, reboot
 
 ### 5. Install Perch to the internal disk
 
-Choose **Install Perch to this Chromebook**. Perch first asks what to put on the internal disk beside itself:
-one of the installers on the stick (the Debian one is the default when it fits; press Enter) or **Perch only**,
-for a small eMMC or when you will install from a USB stick anyway. At most one installer is copied. Perch alone
-needs a disk of about 1.3 GiB, with the Debian installer about 2 GiB (1 GiB of that is kept spare). Then Perch
-shows the disk and what is on it, and asks you to type `ERASE` and then `yes`. **This erases the whole
-internal disk, ChromeOS included.**
+Choose **Install Perch to this Chromebook**. Perch shows the disk and what is on it, and asks you to type
+`ERASE` and then `yes`. **This erases the whole internal disk, ChromeOS included.** It needs a disk of about
+2 GiB (1 GiB of that is kept spare). No installer is copied to the disk: installers stay on the USB stick, or
+on another stick you plug in.
 
 ![The warning: the disk, its partitions, the new layout, and the request to type ERASE](designdocs/screenshots/v0-install-warning.png)
 
-Perch writes two kernel partitions (one for later updates), its data partition and, if you chose one, the
-installer, checks every copy, and leaves the rest of the disk free for your Linux.
+Perch writes two kernel partitions (one for later updates), its data partition and a **1 GiB swap partition**
+named `PERCH-SWAP` (plain Linux swap, made by Perch), checks every copy, and leaves the rest of the disk free
+for your Linux. Ubuntu's live session and installed Ubuntu use `PERCH-SWAP` as swap beside Ubuntu's own swap
+file; another system can use it too (it is an ordinary swap partition), for example with a line
+`PARTLABEL=PERCH-SWAP none swap sw,nofail 0 0` in its `/etc/fstab`.
 
 ![Progress, checks and the request to remove the stick](designdocs/screenshots/v0-install-done.png)
 
@@ -236,7 +255,13 @@ from the internal disk; the stick is no longer needed:
 **Updating Perch later:** boot a stick with a newer Perch (from 0.2.0 also a rebuilt one of the same
 version); the menu offers "Update Perch on this Chromebook". It erases nothing: the new Perch goes to the
 second kernel partition, is tried once, and the old one starts again if it fails. Update and Repair never add
-or remove an installer partition: what the internal disk got at install time stays.
+or remove a partition.
+
+**Reinstalling:** with Perch already on the disk, the stick offers **Update Perch** and, under More (and on
+the text menu as `e`), **Erase and reinstall Perch**, which asks for `ERASE` and `yes` like a first install and
+writes the layout above. That is how a disk from an older Perch (0.2.0 builds before this layout put a copy of
+an installer in partition 4, `DEBIAN-ISO` or `PERCH-ISO`) gets the swap partition. Such disks keep working as
+they are: Perch lists and starts them, and an update changes no partition.
 
 ### 6. Install your Linux
 
@@ -244,7 +269,7 @@ or remove an installer partition: what the internal disk got at install time sta
   bundled Debian installer needs a network connection; on Chromebooks where its Wi-Fi does not work, use a
   full installer ISO on a USB stick.** On the HP 11a the Wi-Fi works; when the installer asks for missing
   firmware files `ath10k/cal-sdio-…` and `pre-cal-sdio-…`, answer **No** (they are optional). At partitioning choose **Guided - use the largest continuous free
-  space**, never the entire disk, and leave the partitions named `PERCH...` and `DEBIAN-ISO` alone. If the
+  space**, never the entire disk, and leave the partitions named `PERCH...` (and, on a disk from an older Perch, `DEBIAN-ISO`) alone. If the
   installer says it cannot install a boot loader, continue: that is expected, Perch is the boot loader.
 * **Another distro:** write its installer ISO to a second USB stick, plug it in, and choose it in the Perch
   menu ("Install Ubuntu 26.04 (USB stick)"). Install to the free space, as on any PC. *On the HP 11a, 0.2.0
