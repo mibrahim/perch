@@ -148,13 +148,19 @@ unattended-upgrades only when it has a network), which is why the first tests ne
 Perch's install writes a fourth partition, `PERCH-SWAP` (1 GiB, Linux swap type, swap signature made by Perch's
 install; see PLAN.md). Ubuntu uses it like this:
 
-* **Live session.** `/run/perch/swap.sh` (written by `casper/zz-perch-modules`, started by `perch-swap.service`
-  after zram) turns on a partition that is called `PERCH-SWAP` (its GPT name, `PARTNAME` in sysfs), has the Linux
-  swap type (`blkid -p`: `PART_ENTRY_TYPE`), already has a swap signature (`TYPE=swap`) and is on a fixed internal
-  disk (not removable, not USB, an MMC type for mmcblk), with `swapon -p 10`, below zram's 100. It never runs
-  mkswap and never touches another swap partition. A plain Ubuntu ISO on a second stick gets it too.
-* **curtin and swapoff.** curtin switches off the swap of a disk it partitions; the watcher
-  (`target-watch.sh`) therefore runs `swap.sh` again as soon as /target has the system, before the updates.
+* **Live session.** casper already turns on every swap partition it finds, in its initramfs and before systemd
+  starts: the journal of the QEMU install has `Adding 1048572k swap on /dev/vda4. Priority:-1` ahead of anything of
+  Perch's. So PERCH-SWAP is in use in the live session whatever Perch does, at priority -1, below zram's 100 (zram
+  fills first; after a whole install PERCH-SWAP's contents were unchanged). Perch's `/run/perch/swap.sh` (written by
+  `casper/zz-perch-modules`, started by `perch-swap.service` after zram) is a safeguard for an Ubuntu that does not
+  do this: it turns on a partition that is called `PERCH-SWAP` (its GPT name, `PARTNAME` in sysfs), has the Linux swap
+  type (`blkid -p`: `PART_ENTRY_TYPE`), already has a swap signature (`TYPE=swap`) and is on a fixed internal disk
+  (not removable, not USB, an MMC type for mmcblk), with `swapon -p 10`; it never runs mkswap and never touches another
+  swap partition. In that run it found the partition already on and exited after 1.5 s, so only the unit tests (fake
+  sysfs and tools) show that its own swapon works.
+* **curtin and swapoff.** Not seen here: the autoinstall keeps the disk `preserve: true`, curtin's log has no swapoff
+  and no clear_holders call, and the watcher's `swap before/after` lines in the journal both say 2 devices (taken after
+  the system was copied). The watcher still runs `swap.sh` once more at that point: harmless.
 * **Installed system.** The partition is kept in the autoinstall storage config as a preserved partition with its
   type, and has no format or mount entry there. subiquity then still adds Ubuntu's own swap file (it drops the
   file when a swap *partition* has a mount in the storage config). The watcher waits for curtin's real `/etc/fstab`
@@ -173,8 +179,10 @@ the internal disk):
 * Installed system after a start from Perch's menu (login, desktop): `/etc/fstab` has the root, Ubuntu's `/swap.img`
   and `PARTUUID=<the partition's> none swap sw,pri=10,nofail 0 0 # PERCH-SWAP`; `swapon --show` lists
   `/swap.img` (3.5 GB, priority -1) and `/dev/vda4` (1024 MB, priority 10). The initrd has the drivers as before.
-  Perch's partitions 1 to 4 and the boot0/boot1 stand-ins were identical after the install; after the start from
-  Perch the swap partition's bytes had changed (the installed system had swapped to it) with its header intact.
+  Perch's partitions 1 to 4 (GPT entries and bytes) and the boot0/boot1 stand-ins were identical after the install.
+  After the start of the installed system the bytes of PERCH-SWAP had changed (154 of the first 16384 pages are not
+  zero; swapon showed 0 B used at the time, so the cause, the installed system's use of it or a shutdown, is not
+  established), the swap header intact and the GPT entry unchanged; the check now compares only its header page.
 * Reinstall over an older Perch's disk (an installer copy in partition 4): see perch/ubuntu_e2e.py `oldlayout`;
   14 checks passed, including that nothing of the old installer is left in the swap partition and that
   `blkid -p` sees exactly `swap` there.

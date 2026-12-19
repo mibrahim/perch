@@ -78,7 +78,10 @@ def state(path):
     parts = gpt_dump(path)
     out = {"gpt": parts, "sha": {}, "extra": {p: sha(p) for p in EXTRA}}
     for p in parts:
-        if p["name"] != "PERCH":
+        if p["name"] == "PERCH-SWAP":
+            # a system that swaps to it changes its contents: the GPT entry and the swap header page must stay
+            out["sha"][p["name"]] = sha(path, p["start"] * 512, 4096)
+        elif p["name"] != "PERCH":
             out["sha"][p["name"]] = sha(path, p["start"] * 512, p["size"] * 512)
     out["bundle"] = v0test.bundle_hashes(path)
     return out

@@ -245,8 +245,7 @@ for your Linux. Ubuntu's live session and installed Ubuntu use `PERCH-SWAP` as s
 file; another system can use it too (it is an ordinary swap partition), for example with a line
 `PARTLABEL=PERCH-SWAP none swap sw,nofail 0 0` in its `/etc/fstab`. Debian's installer (13.8.0) leaves an existing
 swap partition alone: it neither formats nor uses it (its partitioner has automatic use of existing swap switched
-off), so add that line to the installed Debian's `/etc/fstab` yourself, or, in the installer's manual
-partitioning, set `PERCH-SWAP` to "swap area" (Debian then makes its swap signature again).
+off), so add that line to the installed Debian's `/etc/fstab` yourself (untested with Debian).
 
 ![Progress, checks and the request to remove the stick](designdocs/screenshots/v0-install-done.png)
 
