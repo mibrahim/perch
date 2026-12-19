@@ -215,52 +215,96 @@ def phase_menu(entry_rx, answer_yes):
 
 def phase_oldlayout():
     """The disk of an older Perch (an installer copy in partition 4): its menu lists and starts its installer; then
-    the stick's menu offers Update and Erase and reinstall; the erase flow (key e) gives the new layout."""
-    print("old layout:", [(p["num"], p["name"], p["size"]) for p in gpt_dump(run.internal)], flush=True)
+    the stick (PERCH_E2E_NEW_IMAGE, this build's) offers Update and Erase and reinstall; the erase flow (key e) gives
+    the new layout, whose swap partition has nothing of the old installer, and a start from it lists no installer.
+    Returns 0 only when every check passed."""
+    new_image = os.environ.get("PERCH_E2E_NEW_IMAGE")
+    if not new_image:
+        raise SystemExit("PERCH_E2E_NEW_IMAGE: the image of this build, for the stick")
+    shutil.copyfile(new_image, run.usb)          # phase install left the OLD image there
+    results = []
+
+    def check(label, cond):
+        results.append(bool(cond))
+        print("CHECK %s: %s" % ("ok" if cond else "FAILED", label), flush=True)
+
+    old = gpt_dump(run.internal)
+    print("old layout:", [(p["num"], p["name"], p["size"]) for p in old], flush=True)
+    check("the old disk has an installer copy in partition 4", old[3]["name"] in ("DEBIAN-ISO", "PERCH-ISO"))
     boot = fakefw.boot(run.internal, run.firmware_dir("old-%d" % time.time()))
     s = v0test.Session(run, "old", "internal", boot, internal=run.internal, smp=8, accel="tcg,thread=multi")
     try:
         view, entries, pos = v0test.menu_entries(s)
         for n, t in entries:
             print("old disk entry", n, t)
-        print("the old disk lists an installer:", any("Install" in t for _n, t in entries))
+        check("the old disk's menu lists its installer", any("Install" in t for _n, t in entries))
         s.shot("old-menu")
         qemutest.power_off(s.con, pos)
-        print("powered off:", s.wait_exit(180))
+        check("the old disk's Perch powers off from its menu", s.wait_exit(180) is not None)
     finally:
         s.close(kill=True)
-    before = gpt_dump(run.internal)
+    check("starting the old disk changed no partition entry", [{k: p[k] for k in ("num", "name", "type", "start", "size")} for p in gpt_dump(run.internal)]
+          == [{k: p[k] for k in ("num", "name", "type", "start", "size")} for p in old])
     boot = fakefw.boot(run.usb, run.firmware_dir("reinstall-%d" % time.time()))
     s = v0test.Session(run, "reinstall", "stick", boot, stick=run.usb, internal=run.internal, smp=8, accel="tcg,thread=multi")
     try:
         m = v0test.wait_menu(s)
         top = s.con.buf[:m.end()]
-        print("stick offers Update:", bool(re.search(r"n\) Update Perch on this Chromebook", top)))
-        print("stick offers Erase and reinstall:", bool(re.search(r"e\) Erase and reinstall Perch \(erases the internal disk\)", top)))
-        print("menu text:\n" + top[-1500:], flush=True)
+        check("the stick offers Update Perch (n)", re.search(r"n\) Update Perch on this Chromebook", top))
+        check("the stick offers Erase and reinstall Perch (e)", re.search(r"e\) Erase and reinstall Perch \(erases the internal disk\)", top))
         s.shot("stick-menu")
         s.con.send("e\n")
         w = s.con.wait_for(r"Type ERASE", 300, start=m.end())
-        print("the erase flow asks for ERASE:", bool(w))
+        check("key e asks for ERASE", w)
+        if not w:
+            return 1
         print(s.con.buf[w.start() - 1200:w.end()])
         time.sleep(4)
         s.con.send("ERASE\n")
         y = s.con.wait_for(r"Type yes", 120, start=w.end())
         time.sleep(3)
         s.con.send("yes\n")
-        done = s.con.wait_for(r"Remove the USB stick", 3 * 3600, start=y.end())
-        print("reinstall finished:", bool(done))
+        done = s.con.wait_for(r"Remove the USB stick", 3 * 3600, start=y.end() if y else w.end())
+        check("the reinstall finished", done)
         time.sleep(4)
         s.con.send("\n")
-        print("qemu exit:", s.wait_exit(300))
+        s.wait_exit(300)
     finally:
         s.close(kill=True)
     after = gpt_dump(run.internal)
     print("new layout:", [(p["num"], p["name"], p["type"], p["start"], p["size"]) for p in after])
-    print("layout is the new one:", v0test.check_install_layout(run.internal, run.usb) == [], v0test.check_install_layout(run.internal, run.usb))
-    print("swap signature:", v0test.swap_signature(run.internal))
-    print("old installer partition gone:", not any(p["name"] in ("DEBIAN-ISO", "PERCH-ISO") for p in after))
-    return 0
+    problems = v0test.check_install_layout(run.internal, run.usb)
+    check("the layout is the new one: %s" % problems, not problems)
+    check("swap signature %r" % (v0test.swap_signature(run.internal),), v0test.swap_signature(run.internal) == (b"SWAPSPACE2", b"PERCH-SWAP"))
+    check("the old installer partition is gone", not any(p["name"] in ("DEBIAN-ISO", "PERCH-ISO") for p in after))
+    # what the old installer left under the swap header: nothing of an ISO 9660 or a partition table in the swap partition
+    sw = [p for p in after if p["name"] == "PERCH-SWAP"][0]
+    with open(run.internal, "rb") as f:
+        f.seek(sw["start"] * 512)
+        head = f.read(1 << 20)
+    check("the swap partition's first MiB is only the swap header", head[:1024] == b"\0" * 1024 and head[4096:] == b"\0" * (len(head) - 4096))
+    if shutil.which("blkid"):
+        part = os.path.join(WORK, "swap-part.img")
+        with open(run.internal, "rb") as f, open(part, "wb") as o:
+            f.seek(sw["start"] * 512)
+            o.write(f.read(4 << 20))
+        r = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", part], capture_output=True, text=True)
+        print("blkid -p on the swap partition:", r.stdout.strip(), r.returncode)
+        check("blkid -p sees exactly swap", r.stdout.strip() == "swap")
+    boot = fakefw.boot(run.internal, run.firmware_dir("new-%d" % time.time()))
+    s = v0test.Session(run, "new", "internal", boot, internal=run.internal, smp=8, accel="tcg,thread=multi")
+    try:
+        view, entries, pos = v0test.menu_entries(s)
+        for n, t in entries:
+            print("new disk entry", n, t)
+        check("the new disk's menu lists no installer and no 'Built in'", not any("Install" in t for _n, t in entries) and "Built in" not in view)
+        s.shot("new-menu")
+        qemutest.power_off(s.con, pos)
+        s.wait_exit(180)
+    finally:
+        s.close(kill=True)
+    print("%d of %d checks passed" % (sum(results), len(results)))
+    return 0 if all(results) else 1
 
 
 def phase_check():

@@ -167,15 +167,15 @@ si_umount() { # DIR: test stand-in: a read-write mount is written back into its 
 # the disk is an image file here, so its partition 4 has no device file: the stand-in makes the swap space in a file of
 # the partition's size (with the real mkswap, the same arguments) and writes that into the image
 MOCK_SWAP = r'''
-si_mkswap() { # NODE: the partition 4 of the image file that SI_DEV/NAME is
-	_ms_disk=${1%p4}
-	_ms_s=$($SI_CGPT show -i 4 -b "$_ms_disk" 2>/dev/null); _ms_c=$($SI_CGPT show -i 4 -s "$_ms_disk" 2>/dev/null)
-	[ -n "$_ms_s" ] || return 1
-	dd if=/dev/zero of="$RUN/swap.img" bs=512 count=0 seek="$_ms_c" 2>/dev/null
-	mkswap -L PERCH-SWAP "$RUN/swap.img" >/dev/null 2>&1 || return 1
-	dd if="$RUN/swap.img" of="$_ms_disk" bs=512 seek="$_ms_s" count=8 conv=notrunc 2>/dev/null
-	rm -f "$RUN/swap.img"
-	[ "$(dd if="$_ms_disk" bs=1 skip=$((_ms_s * 512 + 4086)) count=10 2>/dev/null)" = SWAPSPACE2 ]
+si_swap_dev() { # DISK NUMBER: a file with the first 2 MiB of the partition (the real si_mkswap works on it)
+	_ms_s=$($SI_CGPT show -i "$2" -b "$(si_node "$1")" 2>/dev/null)
+	dd if="$(si_node "$1")" of="$RUN/swap.img" bs=512 skip="$_ms_s" count=4096 2>/dev/null
+	echo "$RUN/swap.img"
+}
+si_swap_done() { # DISK NUMBER NODE: write the file back into the partition
+	_ms_s=$($SI_CGPT show -i "$2" -b "$(si_node "$1")" 2>/dev/null)
+	dd if="$3" of="$(si_node "$1")" bs=512 seek="$_ms_s" count=4096 conv=notrunc 2>/dev/null
+	rm -f "$3"
 }
 '''
 
@@ -813,6 +813,10 @@ class SelfInstallTest(unittest.TestCase):
         self.assertIn("RC=0", out)
         self.assertEqual(sorted(parts(self.tgt)), self.NEW_LAYOUT)
         self.assertEqual(region(self.tgt, ISO_T, 8)[4086:4096], b"SWAPSPACE2")
+        # the old installer copy that was in partition 4 left nothing behind the swap header
+        old = region(self.tgt, ISO_T, I)
+        self.assertEqual(old[:1024], b"\0" * 1024)
+        self.assertEqual(old[4096:], b"\0" * (len(old) - 4096))
 
     def test_an_update_leaves_a_new_layout_alone(self):
         self.sysfs_default()

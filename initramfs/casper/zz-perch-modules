@@ -73,7 +73,7 @@ SEOF
 		'After=systemd-modules-load.service' 'Before=sysinit.target' '' \
 		'[Service]' 'Type=oneshot' 'RemainAfterExit=yes' 'ExecStart=-/bin/sh /run/perch/zram.sh' > /run/systemd/system/perch-zram.service
 	ln -sf ../perch-zram.service /run/systemd/system/sysinit.target.wants/perch-zram.service
-	printf '%s\n' '[Unit]' 'Description=Perch: swap on the internal disk' 'After=perch-zram.service' '' \
+	printf '%s\n' '[Unit]' 'Description=Perch: swap on the internal disk' 'DefaultDependencies=no' 'After=perch-zram.service' '' \
 		'[Service]' 'Type=simple' 'ExecStart=-/bin/sh /run/perch/swap.sh wait' > /run/systemd/system/perch-swap.service
 	ln -sf ../perch-swap.service /run/systemd/system/sysinit.target.wants/perch-swap.service
 ) &

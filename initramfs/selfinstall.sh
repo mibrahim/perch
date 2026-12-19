@@ -471,7 +471,14 @@ si_prepare_perch() { # DISK: on its PERCH partition: delete logs, bootcount, las
 	[ $_pp_ok = 1 ]
 }
 
-si_mkswap() { # NODE: a swap signature (label PERCH-SWAP) on the new partition; fails when it is not there afterwards
+si_swap_dev() { si_node "$1" "$2"; }       # DISK NUMBER: the device file to make swap on (the tests use a file instead)
+si_swap_done() { :; }                      # DISK NUMBER NODE: after mkswap (the tests write their file back)
+
+si_mkswap() { # NODE: clears the start of the new partition, writes a swap signature (label PERCH-SWAP); fails when it
+	# is not there afterwards. The clearing matters: mkswap writes only the swap header, and on a disk of an older
+	# Perch the partition starts where an installer copy was, whose descriptors (ISO 9660 at 32 KiB, the partition
+	# table of a hybrid ISO in the first sector) would otherwise stay and make the partition look like an installer.
+	dd if=/dev/zero of="$1" bs=1M count=1 conv=notrunc >>"$LOG" 2>&1 || return 1
 	mkswap -L PERCH-SWAP "$1" >>"$LOG" 2>&1 || return 1
 	sync
 	[ "$(dd if="$1" bs=1 skip=4086 count=10 2>/dev/null)" = SWAPSPACE2 ]
@@ -518,7 +525,8 @@ si_write() { # DISK: erase DISK, write the layout (Perch and PERCH-SWAP), copy, 
 	si_copy "$_w_src" "$SI_SRC_P_START" "$_w_n" "$SI_P_START" "$SI_P_SIZE" PERCH ||
 		{ si_fail "copying PERCH failed" "$_w_bad"; return 1; }
 	out "Making the swap space ..."
-	si_mkswap "$(si_node "$_w_d" "$SI_NUM_SWAP")" ||
+	_w_sw=$(si_swap_dev "$_w_d" "$SI_NUM_SWAP")
+	{ si_mkswap "$_w_sw" && si_swap_done "$_w_d" "$SI_NUM_SWAP" "$_w_sw"; } ||
 		{ si_fail "the swap space of $_w_d could not be made" "$_w_bad"; return 1; }
 	sync
 	si_drop_caches

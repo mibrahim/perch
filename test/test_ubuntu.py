@@ -449,6 +449,7 @@ class UbuntuTest(unittest.TestCase):
         with open(os.path.join(run2, "run", "systemd", "system", "perch-swap.service")) as f:
             text = f.read()
         self.assertIn("After=perch-zram.service", text)
+        self.assertIn("DefaultDependencies=no", text)   # else it would be ordered both before and after sysinit.target
         self.assertIn("ExecStart=-/bin/sh ", text)
         self.assertIn("swap.sh wait", text)
         self.assertNotIn("Type=oneshot", text)   # a minute of waiting for a disk that is not there delays no boot
