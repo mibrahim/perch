@@ -73,6 +73,7 @@ MEDIA_WAIT = 1200  # seconds after kexec for the installer to ask its first ques
 STAGE_ORDER = ["usb", "handover", "install", "internal", "media", "capture", "repair", "debian-stick",
                "debian-perch-stick", "debian", "boot-debian", "fallback", "states"]
 ON_REQUEST = ("media", "capture", "debian-stick", "debian-perch-stick")
+DEBIAN_STAGES = ("debian", "debian-stick", "debian-perch-stick")  # each installs the system boot-debian starts
 CORE_STAGES = (("usb",), ("handover",), ("install", "internal"))  # --core: each group on disks of its own, at the same time
 CAPTURE_WAIT = 300  # seconds after kexec: the installer's start under emulation and most of the 3 minutes  # not part of a run of all stages: it installs a system, as "debian" does
 STAGE_LETTERS = {"a": "usb", "b": "install", "c": "internal", "d": "debian", "e": "boot-debian",
@@ -1059,6 +1060,9 @@ def stage_debian(run, st="debian", stick=None):
     _require_file(run.internal, "the internal disk", "stage install")
     if not run.stage_passed("internal"):
         raise StageFail("stage internal did not pass; run it first")
+    if stick is None and not has_installer(run.internal):  # Perch copies no installer: its stick stays plugged in
+        stick = os.path.join(os.path.dirname(run.internal), "perch-stick.img")
+        shutil.copyfile(run.usb, stick)
     before = snapshot(run.internal)
     run.state["snapshot"] = before
     run.save()
@@ -1129,8 +1133,8 @@ def stage_boot_debian(run):
     st = "boot-debian"
     run.forget(st)
     _require_file(run.internal, "the internal disk", "stage debian")
-    if not run.stage_passed("debian"):
-        raise StageFail("stage debian did not pass; run it first")
+    if not any(run.stage_passed(x) for x in DEBIAN_STAGES):
+        raise StageFail("no Debian install stage (%s) passed; run one first" % ", ".join(DEBIAN_STAGES))
     # the countdown of the installed system: large in the lower half, and any key stops it
     s = Session(run, st, "countdown", fakefw.boot(run.internal, run.firmware_dir(st + "-countdown")),
                 internal=run.internal)
