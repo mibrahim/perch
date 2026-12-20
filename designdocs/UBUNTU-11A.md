@@ -121,6 +121,8 @@ What was found (QEMU, with Perch's real internal-disk layout, Ubuntu 26.04.1 des
   display drivers of ARM Chromebooks (MediaTek, Rockchip and Qualcomm, bridges, backlight, PWM, IOMMU). dracut's own
   `drm` module would do it too, but it brings the firmware of every NVIDIA, AMD and Intel chip: 230 MB instead of 79.
   QEMU cannot show this fault, only that the drivers are in the initramfs.
+  Confirmed on the 11a on 2026-12-20 with build 22bef8c8: Perch erased and reinstalled, Ubuntu 26.04.1 installed offline
+  from the stick, and the installed system started from the internal disk to the desktop with the screen working.
 
 ## Memory on a 4 GB Chromebook (2026-12-18)
 
