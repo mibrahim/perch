@@ -364,7 +364,7 @@ Debian arm64 container/VM; decide in phase 2.
 |---|---|---|
 | **Unit** | every change | `python3 -m unittest discover -s test` (about 3 minutes) |
 | **Core** | every minor release: each image handed to a user | the unit tests and the QEMU stages `usb`, `handover`, `install`, `internal`: `python3 -m perch.v0test --core` (after `bin/perch build`; `--image` for another one) |
-| **Area** | with a minor release, for each area it changed | self-install, update, boot flags or partition table: `states` and `repair`; installer additions or handover to an installer: the Debian install concerned (`debian`, `debian-stick`, `debian-perch-stick`); the stick's installer partitions: `media` (the Debian installer reads its media); the install onto a small disk: `install`, `internal`, `states` with `--internal-mib 1600`; the log capture (letter `g`): `capture` |
+| **Area** | with a minor release, for each area it changed | self-install, update, boot flags or partition table: `states` and `repair`; installer additions or handover to an installer: the Debian install concerned (`debian`, `debian-stick`, `debian-perch-stick`); the stick's installer partitions: `media` (the Debian installer reads its media); the install onto a small disk: `install`, `internal`, `states` with `--internal-mib 2306` (the least Perch accepts with the swap partition); the log capture (letter `g`): `capture` |
 | **Full** | every major release | core, `repair`, `states` (with `--newer-image`), `debian`, `boot-debian`, `debian-stick`, `debian-perch-stick`, `capture`, and the 16 scenarios of `bin/perch test` |
 
 The core tier includes a handover of its own (`handover`, from 0.2.0): Perch starts the Debian installer on

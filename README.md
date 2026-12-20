@@ -244,8 +244,8 @@ an item's other choices. **More...** holds rescue, settings, information, reboot
 ### 5. Install Perch to the internal disk
 
 Choose **Install Perch to this Chromebook**. Perch shows the disk and what is on it, and asks you to type
-`ERASE` and then `yes`. **This erases the whole internal disk, ChromeOS included.** It needs a disk of about
-2 GiB (1 GiB of that is kept spare). No installer is copied to the disk: installers stay on the USB stick, or
+`ERASE` and then `yes`. **This erases the whole internal disk, ChromeOS included.** It needs a disk of at
+least 2.3 GiB (1 GiB of that is kept spare). No installer is copied to the disk: installers stay on the USB stick, or
 on another stick you plug in.
 
 ![The warning: the disk, its partitions, the new layout, and the request to type ERASE](designdocs/screenshots/v0-install-warning.png)
