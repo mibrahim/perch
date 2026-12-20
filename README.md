@@ -311,22 +311,27 @@ they are: Perch lists and starts them, and an update changes no partition.
 *Debian 13 with Xfce on the HP Chromebook 11a (photo of the real screen), installed with Perch's built-in
 installer and started by Perch, Wi-Fi working.*
 
-**Debian desktop on MediaTek Chromebooks (kukui):** if the desktop does not start and X reports "Cannot run
-in framebuffer mode. Please specify busIDs", tell X which device drives the screen. Find the card whose driver
-is `mediatek-drm` (`for c in /sys/class/drm/card?; do echo $c $(basename $(readlink -f $c/device/driver)); done`),
-then as root create `/etc/X11/xorg.conf.d/10-mediatek.conf` (use that card's number; on the HP 11a it is
-`card0`, as below, tested):
+**Xfce and other X11 desktops on MediaTek Chromebooks (kukui):** Ubuntu's own desktop (GNOME, on Wayland) needs
+nothing extra. Desktops that run on X11, such as Xfce on Debian or `xubuntu-desktop` on Ubuntu, may show no
+picture: the screen and the graphics chip are two devices, and X can pick the wrong one ("Cannot run in
+framebuffer mode. Please specify busIDs" in X's log). Tell X which one drives the screen:
+
+1. Press **Ctrl+Alt+F3** and log in on the text screen.
+2. Find the card whose line ends in `mediatek-drm`: `ls -l /sys/class/drm/card?/device/driver`
+3. `sudo mkdir -p /etc/X11/xorg.conf.d`, then as root create `/etc/X11/xorg.conf.d/10-mediatek.conf` with that
+   card's number (on the HP 11a it was `card1` with Ubuntu 26.04 and `card0` with Debian 13):
 
 ```
 Section "Device"
     Identifier "MediaTek display"
     Driver "modesetting"
-    Option "kmsdev" "/dev/dri/card0"
+    Option "kmsdev" "/dev/dri/card1"
 EndSection
 ```
 
-and restart the login screen (`systemctl restart display-manager`). The login screen may also be on
-Ctrl+Alt+F1 rather than on the console shown after start-up.
+4. Restart the login screen: `sudo systemctl restart display-manager`. It may also be on Ctrl+Alt+F1.
+
+Tested on the HP 11a with Debian 13 (Xfce) and with Ubuntu 26.04 plus `xubuntu-desktop`.
 
 > **If Perch stops starting from the internal disk after an install**, start from the Perch USB stick and
 > choose **Repair Perch on this Chromebook**. It marks Perch's two kernel partitions again and erases
