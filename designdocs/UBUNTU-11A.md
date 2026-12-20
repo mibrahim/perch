@@ -112,6 +112,15 @@ What was found (QEMU, with Perch's real internal-disk layout, Ubuntu 26.04.1 des
   regulators and usb_storage/uas (the initramfs then has them and `rd.driver.pre=` lines for them), and the
   names are also appended to `/etc/initramfs-tools/modules`. flash-kernel is purged, as it fails on machines it
   does not know.
+* **The installed system's display drivers.** On the 11a (2026-12-19, build f00f257b) the installed Ubuntu started, but
+  its screen stayed black with the backlight on, with Ubuntu's own device tree and with Debian's. Its journal shows
+  the desktop running and `mtk_crtc 0 CMDQ execute command timeout!` / `flip_done timed out` from the start. Ubuntu's
+  dracut leaves the `drm` module out, so `mediatek-drm` loaded only from the mounted disk, 6.5 s after the display's
+  IOMMU (`mtk_iommu`); in the live session, whose initramfs has it, the gap is about 0.4 s and the screen works with
+  the same kernel. `90-perch.conf` therefore also has `add_drivers` for the
+  display drivers of ARM Chromebooks (MediaTek, Rockchip and Qualcomm, bridges, backlight, PWM, IOMMU). dracut's own
+  `drm` module would do it too, but it brings the firmware of every NVIDIA, AMD and Intel chip: 230 MB instead of 79.
+  QEMU cannot show this fault, only that the drivers are in the initramfs.
 
 ## Memory on a 4 GB Chromebook (2026-12-18)
 

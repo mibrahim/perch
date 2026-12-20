@@ -23,6 +23,10 @@
 UB_ARG=/run/perch/autoinstall.yaml  # where the casper fragment puts the file in the installer
 UB_SLOTS=128                        # GPT entries: no partition beyond this number
 UB_RUN=/run/perch                   # where the casper fragment puts the files below in the installer
+# the new system's initramfs must also have the display drivers of ARM Chromebooks (directories of the kernel's tree).
+# Not dracut's own "drm" module: it adds every PC graphics chip's firmware and makes the initramfs three times as big
+UB_DISPLAY="=drivers/gpu/drm/bridge =drivers/gpu/drm/mediatek =drivers/gpu/drm/rockchip =drivers/gpu/drm/msm"
+UB_DISPLAY="$UB_DISPLAY =drivers/video/backlight =drivers/pwm =drivers/iommu"
 UB_DRIVERS="mt6358-regulator mt6359-regulator usb_storage uas"  # the new system's initramfs must have these
 
 ub_partitions() { # DISK: "NUMBER START SIZE TYPE" of each partition of DISK, by start; fails unless sysfs and the GPT agree
@@ -149,14 +153,16 @@ ub_watcher() { # the script early-commands starts: drivers and the swap partitio
 #!/bin/sh
 # Perch: in the live system. 1) as soon as curtin has copied the system to /target, writes the drivers the Chromebook
 # needs into the new system's configuration for dracut (Ubuntu 26.04's initramfs generator) and initramfs-tools: its
-# first initramfs is made right after that, before the updates that may run out of memory. 2) swaps on PERCH-SWAP
+# first initramfs is made right after that, before the updates that may run out of memory. That includes the
+# display drivers, which Ubuntu leaves out: a Chromebook's display driver that only starts once the system's own disk is
+# mounted, seconds after the display's IOMMU, leaves the screen black (MT8183: "CMDQ execute command timeout"). 2) swaps on PERCH-SWAP
 # again (curtin switches off the swap of a disk it partitions) and puts it into the new system's fstab once curtin
 # has written that. Everything is idempotent.
 n=0
 [ "\$1" = now ] || while [ ! -e /target/etc/os-release ] && [ "\$n" -lt 72000 ]; do sleep 0.25; n=\$((n + 1)); done
 [ -e /target/etc/os-release ] || exit 0
 mkdir -p /target/etc/dracut.conf.d /target/etc/initramfs-tools
-printf '%s\\n' 'hostonly="no"' 'force_drivers+=" $UB_DRIVERS "' > /target/etc/dracut.conf.d/90-perch.conf
+printf '%s\\n' 'hostonly="no"' 'force_drivers+=" $UB_DRIVERS "' 'add_drivers+=" $UB_DISPLAY "' > /target/etc/dracut.conf.d/90-perch.conf
 for m in $UB_DRIVERS; do grep -qx "\$m" /target/etc/initramfs-tools/modules 2>/dev/null || echo "\$m" >> /target/etc/initramfs-tools/modules; done
 [ -r $UB_RUN/swap.sh ] && { echo "perch: swap before: \$(grep -c '^/dev/' /proc/swaps) device(s)" > /dev/kmsg; sh $UB_RUN/swap.sh; echo "perch: swap after: \$(grep -c '^/dev/' /proc/swaps) device(s)" > /dev/kmsg; }
 [ -n "$UB_SWAP_UUID" ] || exit 0

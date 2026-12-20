@@ -301,7 +301,9 @@ class UbuntuTest(unittest.TestCase):
             subprocess.run([ash, script, "now"], check=True, env=env)
             with open(os.path.join(target, "etc", "dracut.conf.d", "90-perch.conf")) as f:
                 self.assertEqual(f.read(), 'hostonly="no"\n'
-                                 'force_drivers+=" mt6358-regulator mt6359-regulator usb_storage uas "\n')
+                                 'force_drivers+=" mt6358-regulator mt6359-regulator usb_storage uas "\n'
+                                 'add_drivers+=" =drivers/gpu/drm/bridge =drivers/gpu/drm/mediatek =drivers/gpu/drm/rockchip '
+                                 '=drivers/gpu/drm/msm =drivers/video/backlight =drivers/pwm =drivers/iommu "\n')
             with open(os.path.join(target, "etc", "initramfs-tools", "modules")) as f:
                 self.assertEqual(f.read(), "mt6358-regulator\nmt6359-regulator\nusb_storage\nuas\n")
 
