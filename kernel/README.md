@@ -5,8 +5,10 @@ keyboard, reach disks and USB sticks and start another system with kexec. It is 
 pinned by SHA256 in [perch/mainline.py](../perch/mainline.py). No GPU, no touchpad, no Wi-Fi, no sound,
 no modules.
 
-It is the default from Perch 0.2.0. **It has only run in QEMU. It has not been started on any
-Chromebook**, and QEMU exercises none of the drivers of a real board. The third-party kernel of 0.1.x is
+It is the default from Perch 0.2.0. **It runs on the HP Chromebook 11a** (MT8183, kappa): display, keyboard,
+eMMC, USB and starting Debian 13 and Ubuntu 26.04. **It has not been started on any other Chromebook**; for
+those, only the device trees and the drivers they need were checked, and QEMU exercises none of a real board's
+drivers. The third-party kernel of 0.1.x is
 still built by `bin/perch build --kernel chromebook` (kukui only).
 
 | | Image, unpacked | compressed (lz4) |

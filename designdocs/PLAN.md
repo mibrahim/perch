@@ -1,6 +1,7 @@
 # Perch: ARM Chromebook Linux Loader (plan)
 
-Status: plan, nothing built yet. Date: 2026-11-26. License of this project: Apache-2.0.
+Status: the plan the project started from (2026-11-26), with later sections added as it was built. What works
+today is in the [README](../README.md). License of this project: Apache-2.0.
 
 ## 1. What Perch is
 

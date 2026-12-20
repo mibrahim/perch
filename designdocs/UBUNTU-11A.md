@@ -1,7 +1,8 @@
 # Ubuntu 26.04.1 on the HP Chromebook 11a: black screen (solved)
 
 Started by Perch, Ubuntu's server and desktop installers show nothing on the 11a (MT8183). Logs:
-`designdocs/hw-logs/2026-11-27-ubuntu-server/`. Status: **cause unknown**. Written 2026-11-27.
+`designdocs/hw-logs/2026-11-27-ubuntu-server/`. Status: **solved**; Ubuntu 26.04.1 Desktop installs to the 11a's
+internal disk and runs from it (0.2.0, 2026-12-20). First written 2026-11-27.
 
 ## Cause found (2026-12-17)
 
@@ -17,7 +18,7 @@ installed to disk builds its own initramfs, which this does not change.
 **Passed on hardware** (HP 11a, build `5171098b`, the image with `--additional-iso` of the desktop ISO): Perch
 installed to the eMMC with the Ubuntu installer, then "Install Ubuntu" from the internal disk's menu booted
 through the splash to the graphical login, with display, trackpad and USB working, nothing done by hand.
-Installing Ubuntu from there has not been tested.
+Installing Ubuntu from there came later: see "Installing Ubuntu to the internal disk" below.
 
 The sections below are the notes from before the cause was known.
 
