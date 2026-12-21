@@ -201,10 +201,10 @@ footer .sp { margin-left: auto; }
     <h1 style="margin-top:14px">Any Linux on your <em>ARM Chromebook</em>.</h1>
     <p class="lead">Perch is a tiny Linux that lives in the Chromebook's <strong>kernel partition</strong>. It starts on the stock firmware in developer mode, shows a menu, and boots the Linux you pick. <strong>No firmware flashing.</strong></p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/mibrahim/perch/releases/latest">Download Perch <small>0.1.8</small></a>
+      <a class="btn primary" href="https://github.com/mibrahim/perch/releases/latest">Download Perch <small>0.2.0</small></a>
       <a class="btn ghost" href="https://github.com/mibrahim/perch"><svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a>
     </div>
-    <div class="status"><i></i>Works on the HP Chromebook 11a, with Debian 13</div>
+    <div class="status"><i></i>Works on the HP Chromebook 11a, with Debian 13 and Ubuntu 26.04</div>
     </div>
     <img class="art" src="img/eagle.webp" alt="Perch's logo: a golden eagle perched on a circuit board" width="1000" height="742">
   </div>
@@ -215,15 +215,15 @@ footer .sp { margin-left: auto; }
     <div class="fact"><b>0</b><span>firmware changes</span></div>
     <div class="fact"><b>~7 s</b><span>from Ctrl+U to the menu</span></div>
     <div class="fact"><b>50 MiB</b><span>the lite rescue stick</span></div>
-    <div class="fact"><b>1 stick</b><span>Perch and the Debian installer on it</span></div>
+    <div class="fact"><b>1 GiB</b><span>swap partition for 4 GB machines</span></div>
   </div>
 </div>
 
 <section id="steps">
   <div class="wrap">
     <div class="head">
-      <p class="label">From USB stick to Debian</p>
-      <h2>Seven steps. One stick, used once.</h2>
+      <p class="label">From USB stick to Linux</p>
+      <h2>Seven steps, from one USB stick.</h2>
       <p>Write Perch to a USB stick, install it to the Chromebook, and install Debian from the copy built into Perch.</p>
     </div>
 
@@ -283,7 +283,7 @@ footer .sp { margin-left: auto; }
           <rect x="625" y="40" width="315" height="58" rx="12" fill="#10233f" stroke="#1d3557"/>
           <text x="645" y="65" font-weight="600">Installed Linux</text><text x="645" y="85" fill="#9fb3cc" font-size="12">eMMC, SD card or USB disk</text>
           <rect x="625" y="121" width="315" height="58" rx="12" fill="#10233f" stroke="#1d3557"/>
-          <text x="645" y="146" font-weight="600">Debian installer</text><text x="645" y="166" fill="#9fb3cc" font-size="12">built into the stick and the eMMC copy</text>
+          <text x="645" y="146" font-weight="600">Debian installer</text><text x="645" y="166" fill="#9fb3cc" font-size="12">Debian built in, Ubuntu on a stick</text>
           <rect x="625" y="202" width="315" height="58" rx="12" fill="#10233f" stroke="#1d3557"/>
           <text x="645" y="227" font-weight="600">Rescue shell</text><text x="645" y="247" fill="#9fb3cc" font-size="12">inside Perch, when a system won't start</text>
         </g>
@@ -296,7 +296,7 @@ footer .sp { margin-left: auto; }
         <div class="k" style="flex:0 0 13%">KERN-A<small>64 MiB</small></div>
         <div class="k" style="flex:0 0 13%">KERN-B<small>64 MiB</small></div>
         <div class="pf" style="flex:0 0 15%">PERCH<small>128 MiB</small></div>
-        <div class="iso" style="flex:0 0 22%">DEBIAN-ISO<small>704 MiB</small></div>
+        <div class="iso" style="flex:0 0 22%">PERCH-SWAP<small>1 GiB</small></div>
         <div class="free">the rest: your Linux</div>
       </div>
       <p>Two kernel slots: an update goes to the other slot and is tried once, so a bad update falls back to the version that worked.</p>
@@ -312,7 +312,7 @@ footer .sp { margin-left: auto; }
     </div>
     <div class="grid">
       <div class="card"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><h3>Boot any installed Linux</h3><p>From the eMMC, an SD card or a USB disk. Perch reads each system's own kernel and boot entries.</p></div>
-      <div class="card"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg><h3>Debian installer built in</h3><p>The Debian 13 network installer rides along on the stick and on the internal copy. No second stick.</p></div>
+      <div class="card"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg><h3>Debian and Ubuntu installers</h3><p>The Debian 13 network installer rides along on the stick, and Ubuntu 26.04 Desktop installs to the internal disk from its own stick. No second stick.</p></div>
       <div class="card"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/></svg><h3>Updates without erasing</h3><p>Plug in a newer stick and pick Update. The new version is tried once before it becomes the default.</p></div>
       <div class="card"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m8 10 2 2-2 2M12 14h4"/></svg><h3>Rescue shell</h3><p>A Linux login from the stick or from the internal copy, for fixing a system that won't start.</p></div>
       <div class="card"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg><h3>Repair</h3><p>Puts back the kernel partition types and boot flags when an installer has changed them.</p></div>
@@ -330,13 +330,13 @@ footer .sp { margin-left: auto; }
     <div>
       <p class="label">Tested on hardware</p>
       <h2 style="font-size:clamp(26px,3.6vw,38px);margin-top:12px">HP Chromebook 11a</h2>
-      <p style="color:var(--muted)">MediaTek MT8183, the "kukui" family. Perch runs on a Linux 6.18 kernel built for these Chromebooks.</p>
+      <p style="color:var(--muted)">MediaTek MT8183, the "kukui" family. Perch runs on its own Linux 6.18 kernel, one image for the 64-bit ARM Chromebooks.</p>
       <div class="board">
         <div><span>Menu from USB, keyboard and touchpad</span><span class="ok">works</span></div>
         <div><span>Install to the eMMC, start without the stick</span><span class="ok">works</span></div>
         <div><span>Debian 13 install, Xfce, Wi-Fi</span><span class="ok">works</span></div>
         <div><span>Update, Repair, rescue shell, lite stick</span><span class="ok">works</span></div>
-        <div><span>Ubuntu 26.04</span><span class="wip">black screen, investigating</span></div>
+        <div><span>Ubuntu 26.04 Desktop: install and run</span><span class="ok">works</span></div>
         <div><span>Other kukui models (e.g. Lenovo Duet)</span><span class="wip">not tested yet</span></div>
       </div>
     </div>
@@ -348,14 +348,14 @@ footer .sp { margin-left: auto; }
     <div class="head">
       <p class="label">Get Perch</p>
       <h2>Write it to a stick and press Ctrl+U.</h2>
-      <p>Two images for the kukui Chromebooks: the standard one with the Debian installer (about 900 MiB), and the 50 MiB lite one.</p>
+      <p>Two images for 64-bit ARM Chromebooks: the standard one with the Debian installer (about 900 MiB), and the 50 MiB lite one. Tested on the HP Chromebook 11a only.</p>
     </div>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/mibrahim/perch/releases/latest">Download 0.1.8</a>
+      <a class="btn primary" href="https://github.com/mibrahim/perch/releases/latest">Download 0.2.0</a>
       <a class="btn ghost" href="https://github.com/mibrahim/perch#readme">Step-by-step guide</a>
       <a class="btn ghost" href="https://github.com/mibrahim/perch"><svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source code</a>
     </div>
-    <div class="cmd"><span style="color:#2ad4f5">$</span> xz -dc perch-0.1.8-kukui.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</div>
+    <div class="cmd"><span style="color:#2ad4f5">$</span> xz -dc perch-0.2.0-arm64.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress</div>
     <div class="warn" style="margin:28px auto 0;max-width:760px;text-align:left">
       <span><b>Experimental software.</b> Starting Perch from the stick changes nothing on the Chromebook.</span>
       <p>Installing Perch erases the internal disk, ChromeOS included. A ChromeOS recovery USB brings ChromeOS back. Back up first.</p>
@@ -379,9 +379,9 @@ footer .sp { margin-left: auto; }
     { t: "Write the stick", p: "Download the image and write it to a USB stick from a Linux PC. The lite image fits a 64 MB stick.", term: true, src: "" },
     { t: "Press Ctrl+U", p: "With the Chromebook in developer mode, press Ctrl+U at the “OS verification is off” screen. Perch's menu appears in about seven seconds.", img: "menu-usb.webp", src: "QEMU test machine, same image" },
     { t: "Install Perch", p: "Perch shows the disk, what's on it and the new layout, then waits for you to type ERASE. Nothing is touched before that.", img: "install-warning.webp", src: "QEMU test machine, same image" },
-    { t: "Copied and checked", p: "Perch copies itself and the Debian installer to the eMMC, checks every copy against the source, and sets the boot flags.", img: "install-done.webp", src: "QEMU test machine, same image" },
-    { t: "Starts without the stick", p: "Unplug the stick. From now on, Ctrl+D at power-on starts Perch from the internal disk.", img: "menu-internal.webp", src: "QEMU test machine, same image" },
-    { t: "Install Debian 13", p: "Pick Install Debian 13. The Debian network installer starts from Perch's own copy, with display, keyboard and touchpad working.", img: "debian-installer.webp", src: "QEMU test machine, same image" },
+    { t: "Copied and checked", p: "Perch copies itself to the eMMC with a 1 GiB swap partition, checks every copy against the source, and sets the boot flags. Installers stay on the stick.", img: "install-done.webp", src: "QEMU test machine, same image" },
+    { t: "Starts without the stick", p: "From now on, Ctrl+D at power-on starts Perch from the internal disk. Plug the stick in when you install a Linux.", img: "menu-internal.webp", src: "QEMU test machine, same image" },
+    { t: "Install Debian 13", p: "With the stick plugged in, pick Install Debian 13 (or Install Ubuntu, from its own stick). The installer starts with display, keyboard and touchpad working.", img: "debian-installer.webp", src: "QEMU test machine, same image" },
     { t: "Debian on the Chromebook", p: "Perch finds the new Debian and starts it, with Xfce and Wi-Fi. This one is a photo of the real HP Chromebook 11a.", img: "debian-xfce-11a.webp", photo: true, src: "HP Chromebook 11a" }
   ];
   const DUR = 5200;
@@ -403,7 +403,7 @@ footer .sp { margin-left: auto; }
     if (s.term) {
       f.innerHTML = `<div class="term"><div class="dim"># on your Linux PC, with the stick plugged in</div>
 <div><span class="p">$</span> lsblk -d -o NAME,SIZE,MODEL</div><div class="dim">sdb&nbsp;&nbsp;&nbsp;3.7G&nbsp;&nbsp;USB Flash Disk</div>
-<div><span class="p">$</span> <span class="c">xz -dc perch-0.1.8-kukui.img.xz | sudo dd of=/dev/sdb bs=4M conv=fsync</span></div>
+<div><span class="p">$</span> <span class="c">xz -dc perch-0.2.0-arm64.img.xz | sudo dd of=/dev/sdb bs=4M conv=fsync</span></div>
 <div class="dim">941621248 bytes (942 MB, 898 MiB) copied</div><div><span class="p">$</span> <span class="cur"></span></div></div>`;
     } else {
       const img = new Image();
